@@ -346,13 +346,32 @@ el("audience-order").onchange = el("active-only").onchange = () => {
   const selected = campaign();
   if (selected) renderAudience(selected);
 };
-el("refresh-audience").onclick = run(async () => {
-  const latest = await api("status");
-  state.members = latest.members;
-  state.shortlist = latest.shortlist;
-  const selected = latest.campaigns.find(c => c.campaign_id === el("campaign").value);
-  if (selected) renderAudience(selected);
-});
+el("refresh-audience").onclick = async () => {
+  const control = el("refresh-audience");
+  const result = el("refresh-result");
+  control.disabled = true;
+  result.textContent = "Atualizando…";
+  try {
+    const latest = await api("status");
+    const selected = latest.campaigns.find(c => c.campaign_id === el("campaign").value);
+    if (!selected) throw Error("Campanha indisponível.");
+    state = latest;
+    el("mode").textContent = state.live ? "Live delivery enabled" : "Preview only";
+    renderAudience(selected);
+    result.textContent = "Atualizado às " + new Date().toLocaleTimeString("pt-BR", {timeZone: state.pacing.zone});
+  } catch (error) {
+    result.textContent = "Não foi possível atualizar. Tente novamente.";
+    if (error.message === "Sign in required") {
+      el("panel").hidden = true;
+      el("logout").hidden = true;
+      el("login").hidden = false;
+      el("status").textContent = "Sua sessão expirou. Entre novamente para atualizar.";
+      el("login").querySelector("input").focus();
+    }
+  } finally {
+    control.disabled = false;
+  }
+};
 async function block(person) {
   const reason = prompt(
     "Why should LEF exclude this person across campaigns?",

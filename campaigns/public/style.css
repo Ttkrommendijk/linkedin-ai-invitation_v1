@@ -101,6 +101,7 @@ p {
 .people-heading { display:flex; align-items:center; justify-content:space-between; }
 .people-heading h2 { margin:0; }
 #refresh-audience { display:grid; place-items:center; background:transparent; color:#245343; border:0; margin:0; }
+#refresh-audience { min-width:44px; min-height:44px; }
 .people-summary { font-size:.9rem; color:#4f625a; }
 .people-summary small { display:block; margin-top:.25rem; }
 .people-tools { display:flex; flex-wrap:wrap; gap:.35rem 1rem; margin:.75rem 0; padding-top:.5rem; border-top:1px solid #d4ddd7; font-size:.88rem; }
