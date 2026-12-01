@@ -124,7 +124,9 @@ function scheduleCompanyOverviewAutoSize() {
   );
 }
 
+let personsListRequest = 0;
 async function fetchOverviewPage() {
+  const request = ++personsListRequest;
   setFooterStatus("Loading overview...");
   let contextRefreshPromise = null;
   let shouldSetReady = true;
@@ -133,11 +135,12 @@ async function fetchOverviewPage() {
       payload: buildOverviewQueryState(),
     });
     const resp = result.data || {};
+    if (request!==personsListRequest) return;
     if (!result.ok) {
       overviewTbodyEl.innerHTML = "";
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 7;
+      td.colSpan = 9;
       td.textContent = getErrorMessage(result.error);
       tr.appendChild(td);
       overviewTbodyEl.appendChild(tr);
@@ -160,7 +163,7 @@ async function fetchOverviewPage() {
     overviewTbodyEl.innerHTML = "";
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 9;
     td.textContent = getErrorMessage(e);
     tr.appendChild(td);
     overviewTbodyEl.appendChild(tr);
@@ -171,7 +174,7 @@ async function fetchOverviewPage() {
     if (overviewContextRefreshPromise === contextRefreshPromise) {
       overviewContextRefreshPromise = null;
     }
-    if (shouldSetReady) {
+    if (shouldSetReady && request===personsListRequest) {
       setFooterReady();
     }
   }
@@ -397,6 +400,20 @@ function wireOverviewEvents() {
     overviewPage = 1;
     personGridState.page = overviewPage;
     fetchOverviewPage();
+  });
+
+  const cityFilterEl = document.getElementById("overviewCompanyCityFilter");
+  let cityFilterTimer = null;
+  cityFilterEl?.addEventListener("input", () => {
+    overviewFilters.company_city = cityFilterEl.value.trim();
+    personGridState.filters.company_city = overviewFilters.company_city;
+    persistOverviewFiltersToStorage().catch(() => null);
+    clearTimeout(cityFilterTimer);
+    cityFilterTimer = setTimeout(() => {
+      overviewPage = 1;
+      personGridState.page = overviewPage;
+      fetchOverviewPage();
+    }, 250);
   });
 
   overviewSearchEl?.addEventListener("input", () => {

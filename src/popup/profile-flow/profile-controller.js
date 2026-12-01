@@ -46,6 +46,7 @@
     return document.getElementById("noProfileState");
   }
   function setNoProfileStateVisible(visible) {
+    if (document.documentElement.dataset.profileSource === "crm-record") return;
     ensureNoProfileStateUi();
     const noProfileEl = findNoProfileEl();
     if (!noProfileEl) return;
@@ -334,6 +335,10 @@
         return await extractProfileContextFromActiveTab({ source });
       } catch (e) {
         globalObj.latestPersonScrape = null;
+        if (source === "invite" || source === "free_prompt") {
+          const saved = await chrome.runtime.sendMessage({type:"GET_PROFILE_SNAPSHOT",payload:{url:pageInfo.linkedin_id}}).catch(() => null);
+          if (saved?.ok && saved.profile) return saved.profile;
+        }
         popupLogger.debug("[LEF][scrape] stale DOM detected", {
           page_type: "person",
           linkedin_url: pageInfo.linkedin_id,
@@ -576,6 +581,7 @@
     }
   }
   async function loadProfileContextOnOpen() {
+    if (document.documentElement.dataset.profileSource === "crm-record") return false;
     try {
       return await refreshAll();
     } catch (_e) {

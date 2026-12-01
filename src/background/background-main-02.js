@@ -1,5 +1,54 @@
 
 const ROUTES = {
+  SAVE_PROFILE_SNAPSHOT: {
+    handler: async ({msg,sender}) => {
+      if (!sender.tab || sender.frameId !== 0) throw Error("Expected the LinkedIn profile tab.");
+      await LEF_SUPABASE_INVITATIONS.profileSnapshot(sender.url,msg.payload.profile);
+      return {ok:true};
+    },
+  },
+  GET_PROFILE_SNAPSHOT: {
+    handler: async ({msg,sender}) => {
+      if (!sender.url?.startsWith(chrome.runtime.getURL(""))) throw Error("Open the LEF CRM.");
+      return {profile:await LEF_SUPABASE_INVITATIONS.profileSnapshot(msg.payload.url)};
+    },
+  },
+  RESOLVE_PROMPT_PROFILE: {
+    handler: async ({msg,sender}) => {
+      if (!sender.url?.startsWith(chrome.runtime.getURL(""))) throw Error("Open the LEF CRM.");
+      const {profile} = await LEF_SUPABASE_INVITATIONS.withSavedPromptProfile({includeProfile:true,profile:msg.payload.profile});
+      return {profile};
+    },
+  },
+  CRM_MANUAL_WHATSAPP: {
+    errorCode: "WHATSAPP_SEND_FAILED",
+    handler: async ({msg,sender}) => {
+      if (!sender?.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)) throw Error("Open the CRM to send.");
+      const {accessToken} = await globalThis.LEFSupabaseService.getSupabaseRequestContext();
+      const response = await fetch("https://campaigns.lef.tec.br/api/manual-whatsapp", {
+        method:"POST", headers:{"Content-Type":"application/json",Authorization:"Bearer "+accessToken},
+        body:JSON.stringify(msg.payload), signal:AbortSignal.timeout(20000),
+      });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || "WhatsApp service unavailable.");
+      return {ok:true,data};
+    },
+  },
+  LUSHA_LOOKUP: {
+    errorCode: 'LUSHA_LOOKUP_FAILED',
+    handler: async ({msg,sender}) => {
+      if (!sender?.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)) throw new Error('Open Lusha from the LEF CRM interface.');
+      return {ok:true,data:await globalThis.LEFLushaService.lookup(msg.payload)};
+    },
+  },
+  LUSHA_ADD: {
+    errorCode: 'LUSHA_ADD_FAILED',
+    handler: async ({msg,sender}) => {
+      if (!sender?.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)) throw new Error('Open Lusha from the LEF CRM interface.');
+      return {ok:true,data:await globalThis.LEFLushaService.add(msg.payload)};
+    },
+  },
+
   GET_ACTIVE_TAB_CONTEXT: {
     errorCode: "UNKNOWN_ERROR",
     handler: async () => {
@@ -142,7 +191,7 @@ const ROUTES = {
     includeDetails: true,
     handler: async ({ msg }) => {
       emitUiStatus("Sending to LLM\u2026");
-      const text = await callOpenAIFreePrompt(msg.payload || {});
+      const text = await callOpenAIFreePrompt(await LEF_SUPABASE_INVITATIONS.withSavedPromptProfile(msg.payload || {}));
       return { ok: true, text };
     },
   },
@@ -201,12 +250,15 @@ const ROUTES = {
       return { ok: true };
     },
   },
+  LEF_RUNTIME_CONTRACT: {
+    handler: async () => ({ ok: true, crmMessageContract: LEF_SUPABASE_INVITATIONS.crmMessageContract }),
+  },
   DB_UPDATE_FIRST_MESSAGE: {
     errorCode: "SUPABASE_UPDATE_FAILED",
     handler: async ({ msg }) => {
       emitUiStatus("Updating\u2026");
-      await LEF_SUPABASE_INVITATIONS.supabaseUpdateFirstMessage(msg.payload);
-      return { ok: true };
+      const row = await LEF_SUPABASE_INVITATIONS.supabaseUpdateFirstMessage(msg.payload);
+      return { ok: true, row };
     },
   },
   DB_MARK_STATUS: {
@@ -304,6 +356,14 @@ const ROUTES = {
       );
       return { ok: true, row };
     },
+  },
+  CRM_CREATE_MANUAL_PERSON: {
+    errorCode:"PERSON_SAVE_FAILED",
+    handler:async ({msg})=>({ok:true,result:await LEF_SUPABASE_INVITATIONS.createManualPerson(msg.payload)})
+  },
+  CRM_ATTACH_PERSON_PROFILE: {
+    errorCode:"PERSON_LINK_FAILED",
+    handler:async ({msg})=>({ok:true,result:await LEF_SUPABASE_INVITATIONS.attachPersonProfile(msg.payload)})
   },
   DB_GET_INVITATION_BY_ID: {
     errorCode: "SUPABASE_GET_FAILED",
@@ -598,6 +658,20 @@ const ROUTES = {
     },
   },
 
+  DB_PERSON_JOURNEYS: {
+    errorCode: "SUPABASE_REQUEST_FAILED",
+    handler: async ({ msg }) => ({
+      ok: true,
+      journeys: await LEF_SUPABASE_CAMPAIGNS.personJourneys(msg.payload),
+    }),
+  },
+  DB_CONTACT_CAMPAIGN_EXCLUSION: {
+    errorCode: "SUPABASE_REQUEST_FAILED",
+    handler: async ({ msg }) => ({
+      ok: true,
+      exclusion: await LEF_SUPABASE_CAMPAIGNS.contactCampaignExclusion(msg.payload),
+    }),
+  },
   DB_LIST_PERSON_CAMPAIGNS: {
     errorCode: "SUPABASE_GET_FAILED",
     handler: async ({ msg }) => {

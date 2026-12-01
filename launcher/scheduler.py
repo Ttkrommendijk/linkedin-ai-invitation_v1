@@ -4,7 +4,7 @@ import time
 import re
 
 SAO_PAULO = timezone(timedelta(hours=-3), 'Sao Paulo')
-DEFAULTS = dict(invites=10, gap_minutes=30, profiles=30, companies=10, window_hours=24,
+DEFAULTS = dict(invites=10, messages=10, gap_minutes=30, profiles=30, companies=10, window_hours=24,
                 start='09:00', end='17:00', days=[0,1,2,3,4])
 
 class ScheduleWait(RuntimeError):
@@ -25,6 +25,15 @@ class Scheduler:
                     self.db.execute('INSERT INTO activity_budget(kind,at,url) VALUES (?,?,?)', ('invite',datetime.fromisoformat(row['at']).timestamp(),row['url']))
             ledger.meta('activity_budget_imported', True)
         self.settings = {**DEFAULTS, **(ledger.meta('execution_schedule') or {})}
+        self.force_until = 0
+
+    def force_once(self):
+        if self.ledger.meta('execution_hold'):
+            raise RuntimeError('A LinkedIn warning must be reviewed before starting.')
+        self.force_until = self.clock() + 600
+
+    def clear_force(self):
+        self.force_until = 0
 
     def save(self, value):
         result = {}
@@ -32,6 +41,9 @@ class Scheduler:
         if type(hours) is not int or hours not in (12, 24):
             raise ValueError('Activity window must be 12 or 24 hours')
         result['window_hours'] = hours
+        messages = value.get('messages', self.settings.get('messages',10))
+        if type(messages) is not int or not 1 <= messages <= 100: raise ValueError('messages must be between 1 and 100')
+        result['messages'] = messages
         for key, low, high in [('invites',1,100),('gap_minutes',30,1440),('profiles',1,500),('companies',1,200)]:
             n = value.get(key)
             if type(n) is not int or not low <= n <= high:
@@ -66,13 +78,14 @@ class Scheduler:
         now = self.clock() if now is None else now
         return [r[0] for r in self.db.execute('SELECT at FROM activity_budget WHERE kind=? AND at>? ORDER BY at',(kind,now-self.settings['window_hours']*3600))]
 
-    def due(self, kind, spacing=False):
+    def due(self, kind, spacing=False, working_hours=True):
         now = self.clock()
         if self.ledger.meta('execution_hold'):
             raise RuntimeError('LinkedIn warning stop: review the visible browser, then acknowledge it in executable Settings.')
-        due,_ = self.window(now)
+        if self.force_until > now:return now
+        due = self.window(now)[0] if working_hours else now
         reason = 'Outside working hours'
-        key = {'invite':'invites','profile':'profiles','company':'companies'}.get(kind)
+        key = {'invite':'invites','message':'messages','profile':'profiles','company':'companies'}.get(kind)
         if key:
             used = self.usage(kind,now)
             cap = self.settings[key]
@@ -80,11 +93,11 @@ class Scheduler:
             if len(used) >= cap and used[-cap]+seconds > due:
                 due,reason = used[-cap]+seconds, f"{kind.title()} rolling {self.settings['window_hours']}-hour limit reached"
         if spacing:
-            kinds = ('invite', 'person_start') if kind == 'profile' else ('invite', 'invite')
-            last = self.db.execute('SELECT MAX(at) FROM activity_budget WHERE kind IN (?,?)', kinds).fetchone()[0]
+            kinds = ('invite', 'message', 'person_start') if kind == 'profile' else ('invite', 'message', 'message')
+            last = self.db.execute('SELECT MAX(at) FROM activity_budget WHERE kind IN (?,?,?)', kinds).fetchone()[0]
             if last is not None and last+self.settings['gap_minutes']*60 > due:
                 due,reason = last+self.settings['gap_minutes']*60, 'Spacing between people/invitations'
-        due,_ = self.window(due)
+        if working_hours: due,_ = self.window(due)
         if due > now: raise ScheduleWait(reason,due)
         return due
 
@@ -92,11 +105,11 @@ class Scheduler:
         with self.db:
             self.db.execute('INSERT INTO activity_budget(kind,at,url) VALUES (?,?,?)',(kind,self.clock(),url))
 
-    def visit(self, url):
+    def visit(self, url, working_hours=True):
         from urllib.parse import urlsplit
         path = urlsplit(url).path
         kind = 'company' if path.startswith('/company/') else 'profile'
-        self.due(kind)
+        self.due(kind, working_hours=working_hours)
         self.record(kind,url) # Reserve before navigation, including failed loads.
 
     def approval_end(self):
@@ -109,15 +122,15 @@ class Scheduler:
 
     def state(self):
         now = self.clock()
-        return {'settings':self.settings, 'pace':self.review_pace(), 'used':{k:len(self.usage(k,now)) for k in ('invite','profile','company')},
+        return {'settings':self.settings, 'pace':self.review_pace(), 'used':{k:len(self.usage(k,now)) for k in ('invite','message','profile','company')},
                 'hold':self.ledger.meta('execution_hold') or '',
                 'start_estimate':{'live':self.start_estimate(False), 'dry':self.start_estimate(True)}}
 
-    def start_estimate(self, dry):
+    def start_estimate(self, dry, send_kind='invite', spacing=True, working_hours=True):
         due, reason = self.clock(), 'Ready now'
-        for kind in (('profile',) if dry else ('profile', 'invite')):
+        for kind in (('profile',) if dry else ('profile', send_kind)):
             try:
-                self.due(kind, spacing=True)
+                self.due(kind, spacing=spacing, working_hours=working_hours)
             except ScheduleWait as exc:
                 if exc.until >= due: due, reason = exc.until, str(exc)
             except RuntimeError as exc:

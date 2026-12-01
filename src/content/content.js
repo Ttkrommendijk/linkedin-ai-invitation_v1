@@ -177,9 +177,16 @@ function extractCompanyProfile() {
   const url = window.location.href;
   const linkedin_id = extractLinkedInCompanyIdFromUrl(url);
   const mainText = document.querySelector("main")?.innerText || "";
-  const name =
-    cleanText(document.querySelector("main h1")?.innerText) ||
-    cleanText(document.querySelector("h1")?.innerText);
+  // LinkedIn's newer company layout uses h2 inside pages.topCard.*.
+  // Scope h2 to that card so ads and affiliated companies cannot supply the name.
+  const name = firstNonEmptyText([
+    'main [id^="pages.topCard."] h1',
+    'main [id^="pages.topCard."] h2',
+    'main [componentkey^="pages.topCard."] h1',
+    'main [componentkey^="pages.topCard."] h2',
+    "main h1",
+    "h1",
+  ]);
 
   const sector = firstNonEmptyText([
     '[data-test-org-about-company-module__industry]',
@@ -240,9 +247,105 @@ function isUiNoiseLine(text) {
   return false;
 }
 
+function getLinkedInChatRoot() {
+  return document.querySelector('#interop-outlet')?.shadowRoot || null;
+}
+
+function chatMessageHeadings(root) {
+  return Array.from(root.querySelectorAll('*')).filter(el =>
+    /(enviou a seguinte mensagem|enviou as seguintes mensagens|sent the following messages?)/i.test(cleanText(el.textContent || '')));
+}
+
+// Additive context contract for the launcher. Missing history is never silently
+// interpreted as empty. Markers identify read DOM nodes, not actions to execute.
+function extractLinkedInChatContext(expectedUrls = []) {
+  const visible = el => {
+    const r=el.getBoundingClientRect(),style=getComputedStyle(el);
+    return !!el.getClientRects().length && style.visibility!=='hidden' && style.opacity!=='0' &&
+      r.width>0 && r.height>0 && r.bottom>0 && r.right>0 && r.top<innerHeight && r.left<innerWidth;
+  };
+  const key = value => {
+    try { const u=new URL(value); if(!/^(www\.|br\.)?linkedin\.com$/i.test(u.hostname))return '';
+      const m=u.pathname.match(/^\/in\/([^/]+)\/?$/);return m?decodeURIComponent(m[1]).normalize('NFC'):'';
+    } catch { return ''; }
+  };
+  const recipientLinks = scope => {
+    const header=scope.querySelector('.msg-overlay-bubble-header,header,[role="heading"],h2,h3');
+    const isNew=/\b(Nova mensagem|New message)\b/i.test(cleanText(header?.textContent || ''));
+    return [...new Set(Array.from(scope.querySelectorAll('a[href*="/in/"]')).filter(el=>visible(el) &&
+      !el.closest('.msg-s-event-listitem,[data-event-urn],.msg-s-message-list,[role="log"]') &&
+      (isNew || el.closest('.msg-overlay-bubble-header,header,.msg-conversation-card,.msg-conversation-card__row,.msg-connections-typeahead__recipient'))).map(el=>el.href))];
+  };
+  const roots = [document];
+  const interop = getLinkedInChatRoot();
+  if (interop) roots.unshift(interop);
+  for (let i=0;i<roots.length;i++) {
+    for (const el of roots[i].querySelectorAll('*')) {
+      if (el.shadowRoot && !roots.includes(el.shadowRoot)) roots.push(el.shadowRoot);
+    }
+  }
+  const find = selector => roots.flatMap(root => Array.from(root.querySelectorAll(selector)));
+  for (const el of find('[data-lef-chat-root],[data-lef-chat-editor]')) {
+    el.removeAttribute('data-lef-chat-root');el.removeAttribute('data-lef-chat-editor');
+  }
+  const editors = find('[contenteditable="true"],textarea').filter(el => visible(el) &&
+    !el.closest('main') && (el.getRootNode()!==document || el.closest('.msg-overlay-conversation-bubble,[role="dialog"]')));
+  const candidates=[];
+  for (const editor of editors) {
+    const scope=editor.closest('.msg-overlay-conversation-bubble,[role="dialog"]');
+    if (scope && !candidates.some(c=>c.scope===scope)) candidates.push({scope,editor});
+  }
+  const diag={interopFound:!!interop,composerCount:editors.length,chatCount:candidates.length};
+  diag.visibleDialogs=find('[role="dialog"]').filter(visible).map(el=>({tag:el.tagName,label:el.getAttribute('aria-label') || '',className:el.className})).slice(0,5);
+  const fail = error => ({ok:false,error,diag});
+  if (!editors.length && !candidates.length) return {...fail('No visible chat composer yet.'),state:'loading'};
+  const usable = ({editor}) => {
+    const r=editor.getBoundingClientRect();
+    const x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2;
+    const y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
+    let hit=document.elementFromPoint(x,y);
+    while(hit?.shadowRoot){const next=hit.shadowRoot.elementFromPoint(x,y);if(!next || next===hit)break;hit=next;}
+    return !!hit && (editor===hit || editor.contains(hit));
+  };
+  const expected=new Set((Array.isArray(expectedUrls)?expectedUrls:[]).map(key).filter(Boolean));
+  const matches=candidates.filter(c=>{
+    const urls=recipientLinks(c.scope).map(key);
+    return urls.length && urls.every(url=>url && expected.has(url));
+  });
+  diag.candidateRecipients=candidates.map(c=>recipientLinks(c.scope));
+  // A single unknown alias can still be resolved by the launcher. Never choose
+  // between multiple chats using active CSS, names, or document order.
+  const accessible=matches.filter(usable);
+  const selected=accessible.length===1?accessible[0]:matches.length===1?matches[0]:(!matches.length && candidates.length===1?candidates[0]:null);
+  if(!selected) return fail('No unique chat for the selected recipient.');
+  const {scope,editor}=selected;
+  if(editors.filter(e=>scope.contains(e)).length!==1)return fail('Selected chat has multiple visible editors.');
+  if(!usable(selected))return fail('Selected chat editor is covered by another element.');
+  if (scope.querySelector('[role="progressbar"],.artdeco-loader') &&
+      Array.from(scope.querySelectorAll('[role="progressbar"],.artdeco-loader')).some(visible)) return {...fail('Chat is still loading.'),state:'loading'};
+  const headings=chatMessageHeadings(scope);
+  const events=scope.querySelectorAll('.msg-s-event-listitem,[data-event-urn]');
+  const history=scope.querySelector('.msg-s-message-list,[role="log"]');
+  const header=scope.querySelector('.msg-overlay-bubble-header,header,[role="heading"],h2,h3');
+  const isNew=/\b(Nova mensagem|New message)\b/i.test(cleanText(header?.textContent || ''));
+  const profileLinks=Array.from(scope.querySelectorAll('a[href*="/in/"]')).filter(el => visible(el) &&
+    !el.closest('.msg-s-event-listitem,[data-event-urn],.msg-s-message-list,[role="log"]') &&
+    (isNew || el.closest('.msg-overlay-bubble-header,header,.msg-conversation-card,.msg-conversation-card__row,.msg-connections-typeahead__recipient')));
+  const urls=[...new Set(profileLinks.map(el=>el.href))];
+  const chips=Array.from(scope.querySelectorAll('.msg-connections-typeahead__recipient,.artdeco-pill')).filter(visible);
+  const recipientCount=chips.filter(el=>!chips.some(other=>other!==el && other.contains(el))).length;
+  Object.assign(diag,{recipientUrls:urls,recipientCount,newMessage:isNew,historyFound:!!history,messageHeadings:headings.length});
+  if (!urls.length) return fail('Chat has no readable recipient profile link.');
+  if (recipientCount>1) return fail('Multiple chat recipients.');
+  const hasMessages=events.length>0 || headings.length>0;
+  if (!hasMessages && !history && !(isNew && recipientCount===1)) return fail('Chat history could not be verified as empty.');
+  scope.setAttribute('data-lef-chat-root','active');editor.setAttribute('data-lef-chat-editor','active');
+  return {ok:true,recipient_urls:urls,history_state:hasMessages?'present':'empty',diag};
+}
+
 function extractChatHistoryFromInteropShadow() {
   const host = document.querySelector("#interop-outlet");
-  const root = host?.shadowRoot;
+  const root = getLinkedInChatRoot();
   console.log("[LEF][chat] interop", {
     hostFound: !!host,
     shadowRootFound: !!root,
@@ -256,12 +359,7 @@ function extractChatHistoryFromInteropShadow() {
     throw err;
   }
 
-  const headingCandidates = Array.from(root.querySelectorAll("*")).filter(
-    (el) =>
-      /(enviou a seguinte mensagem|enviou as seguintes mensagens)/i.test(
-        cleanText(el.textContent || ""),
-      ),
-  );
+  const headingCandidates = chatMessageHeadings(root);
   console.log("[LEF][chat] heading candidates", {
     count: headingCandidates.length,
   });
@@ -512,6 +610,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "EXTRACT_PROFILE_CONTEXT") {
     try {
       const profile = extractProfile();
+      if (msg.persistSnapshot !== false && profile.name) {
+        chrome.runtime.sendMessage({type:"SAVE_PROFILE_SNAPSHOT",payload:{profile}})
+          .then(result => { if (!result?.ok) console.warn("[LEF] Profile snapshot was not saved."); })
+          .catch(() => console.warn("[LEF] Profile snapshot was not saved."));
+      }
       sendResponse({ ok: true, profile });
     } catch (e) {
       sendResponse({
@@ -557,6 +660,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         payload: isFresh ? payload : null,
       });
     }, 350);
+    return true;
+  }
+
+  if (msg?.type === 'EXTRACT_CHAT_CONTEXT') {
+    try { sendResponse(extractLinkedInChatContext(msg.expected_urls || [])); }
+    catch (e) { sendResponse({ok:false,error:e?.message || String(e)}); }
     return true;
   }
 

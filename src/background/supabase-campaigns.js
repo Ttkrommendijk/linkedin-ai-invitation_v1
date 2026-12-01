@@ -9,6 +9,28 @@
   const fetchWithTimeout = LEF_OPENAI.fetchWithTimeout;
   const createProviderHttpError = LEF_OPENAI.createProviderHttpError;
 
+  async function personJourneys({ person_id, touch = null }) {
+    const { supabaseUrl, supabaseAnonKey, accessToken } = await getSupabaseRequestContext();
+    const response = await fetchWithTimeout(supabaseUrl + "/rest/v1/rpc/crm_person_journeys", {
+      method: "POST",
+      headers: { apikey: supabaseAnonKey, Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_person: person_id, p_touch: touch }),
+    }, 15000, "Supabase request");
+    if (!response.ok) throw createProviderHttpError("supabase", response.status, await response.text());
+    return response.json();
+  }
+
+  async function contactCampaignExclusion({ person_id, enabled = null }) {
+    const { supabaseUrl, supabaseAnonKey, accessToken } = await getSupabaseRequestContext();
+    const response = await fetchWithTimeout(supabaseUrl + "/rest/v1/rpc/crm_automatic_outreach", {
+      method: "POST",
+      headers: { apikey: supabaseAnonKey, Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_person: person_id, p_enabled: enabled }),
+    }, 15000, "Supabase request");
+    if (!response.ok) throw createProviderHttpError("supabase", response.status, await response.text());
+    return response.json();
+  }
+
   async function supabaseListCampaigns() {
     const { supabaseUrl, supabaseAnonKey, accessToken } =
       await getSupabaseRequestContext();
@@ -274,6 +296,8 @@
   globalObj.LEFSupabaseCampaigns = Object.freeze({
     supabaseArchiveCampaign,
     supabaseListCampaigns,
+    contactCampaignExclusion,
+    personJourneys,
     supabaseCreateCampaign,
     supabaseUpdateCampaign,
     supabaseListPersonCampaigns,

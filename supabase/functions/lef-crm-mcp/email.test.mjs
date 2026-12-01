@@ -66,3 +66,14 @@ test('signature verifies raw bytes and rejects forgery and stale timestamps',asy
 test('signed callback records evidence once and suppresses bounced addresses',async()=>{const h=harness();const d=await h.service.prepare(base,owner);const sent=await h.service.send({email_id:d.id,confirmed:true},owner);const event={type:'email.bounced',created_at:new Date().toISOString(),data:{email_id:sent.provider_id}};assert.equal((await h.events(signedRequest(event))).status,200);assert.equal((await h.events(signedRequest(event))).status,200);assert.equal(h.tables.crm_email_events.length,1);assert.equal(h.tables.crm_email_suppressions.length,1);assert.ok(h.tables.crm_email_messages[0].bounced_at);assert.equal(h.tables.crm_email_messages[0].state,'accepted');});
 test('forged callbacks have no effects; unknown provider IDs request retry',async()=>{const h=harness();assert.equal((await h.events(new Request('https://project.test/events',{method:'POST',body:'{}'}))).status,401);assert.equal((await h.events(signedRequest({type:'email.sent',created_at:new Date().toISOString(),data:{email_id:randomUUID()}}))).status,503);assert.equal(h.tables.crm_email_events.length,0);});
 test('unsubscribe GET asks confirmation; POST suppresses and is idempotent',async()=>{const h=harness();await h.service.prepare(base,owner);const row=h.tables.crm_email_messages[0];const url='https://project.test/events/unsubscribe?token='+row.unsubscribe_token;assert.equal((await h.events(new Request(url))).status,200);assert.equal(h.tables.crm_email_suppressions.length,0);assert.equal((await h.events(new Request(url,{method:'POST'}))).status,200);assert.equal((await h.events(new Request(url,{method:'POST'}))).status,200);assert.equal(h.tables.crm_email_suppressions.length,1);});
+test('preserves reported bounce classifications and records delays separately',async()=>{
+  for(const type of ['Permanent','Transient',null]){
+    const h=harness(), draft=await h.service.prepare(base,owner);
+    const sent=await h.service.send({email_id:draft.id,confirmed:true},owner);
+    const event={type:type?'email.bounced':'email.delivery_delayed',created_at:new Date().toISOString(),data:{email_id:sent.provider_id}};
+    if(type) event.data.bounce={type,subType:'General',message:'SMTP diagnostic'};
+    assert.equal((await h.events(signedRequest(event))).status,200);
+    assert.deepEqual(h.tables.crm_email_events[0].details,type?{type,subtype:'General',reason:'SMTP diagnostic'}:{});
+    assert.equal(h.tables.crm_email_suppressions.length,type?1:0);
+  }
+});

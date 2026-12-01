@@ -747,11 +747,34 @@
     dom.notesFilterPersonEl?.addEventListener("click", () =>
       setFilter("person"),
     );
-    dom.addNoteBtnEl?.addEventListener("click", () => {
-      localState.isCreating = true;
-      localState.expandedNoteId = null;
-      renderNotes();
-    });
+    dom.addNoteBtnEl?.addEventListener("click", startNewNote);
+  }
+
+  function startNewNote() {
+    setActiveSubtab("notes");
+    localState.isCreating = true;
+    localState.expandedNoteId = null;
+    renderNotes();
+    dom.notesListEl?.querySelector(".note-card-new .note-title-input")?.focus();
+  }
+
+  async function createSentMessageNote({ personId, companyId, channel, destination, text, sentAt }) {
+    if (!safeTrim(personId) || !safeTrim(text) || !["whatsapp", "email"].includes(channel)) {
+      throw new Error("Missing person, message or communication channel.");
+    }
+    const result = await sendRuntimeMessage("DB_CREATE_NOTE", { payload: {
+      main_person_id: personId,
+      company_id: companyId || null,
+      note_title: channel === "whatsapp" ? "WhatsApp message sent" : "Email sent",
+      note_description: `To: ${destination}\n\n${text}`,
+      notes_type: channel,
+      status: "ready",
+      date: sentAt,
+    } });
+    if (!result.ok || !result.data?.note?.note_id) {
+      throw new Error(getErrorMessage(result.error || result.data?.error || "Could not confirm the saved note."));
+    }
+    return result.data.note;
   }
 
   function init() {
@@ -782,6 +805,8 @@
 
   const api = {
     init,
+    startNewNote,
+    createSentMessageNote,
     refreshNotes,
     renderNotes,
     refreshAllNoteRelatedViews,

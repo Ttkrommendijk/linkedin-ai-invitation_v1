@@ -38,7 +38,12 @@ class Ledger:
         ''')
         # Every crash after durable intent is ambiguous, even if no click occurred.
         with self.db:
-            self.db.execute("UPDATE profiles SET outcome='ambiguous', error='Interrupted after send intent; manual review required' WHERE send_attempted=1 AND confirmed=0")
+            self.db.execute("""UPDATE profiles SET outcome='ambiguous', error=CASE
+                WHEN outcome='ambiguous' AND error<>'' AND error<>'Interrupted after send intent; manual review required' THEN error
+                ELSE COALESCE((SELECT e.error FROM events e WHERE e.url=profiles.url AND e.outcome='ambiguous'
+                    AND e.error<>'' AND e.error<>'Interrupted after send intent; manual review required' ORDER BY e.id DESC LIMIT 1),
+                    'Interrupted after send intent; manual review required') END
+                WHERE send_attempted=1 AND confirmed=0""")
 
     def meta(self, key, value=None):
         if value is not None:

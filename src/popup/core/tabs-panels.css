@@ -84,3 +84,26 @@ body.is-sidepanel #tabOverview .overview-grid-wrap {
 body.is-col-resizing {
     user-select: none;
 }
+.persons-toolbar,.persons-filter-pills {display:flex; align-items:center; gap:.4rem; flex-wrap:wrap}
+.persons-toolbar > :not(.filter-field),.persons-card-state {display:none}
+.persons-filter-pills button {border:1px solid #cad7d5;border-radius:1rem;background:#f3f7f6;padding:.25rem .65rem;width:auto}
+@media(max-width:700px) {
+  .persons-toolbar > :not(.filter-field) {display:inline-block;width:auto}
+  .persons-toolbar .filter-field {flex:1 1 100%;min-width:0}
+  #personsListPanel .overview-filters:not(.expanded) {display:none}
+  #personsListPanel .overview-filters.expanded {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));height:auto}
+  #personsListPanel :is(input,select) {font-size:16px;max-width:100%}
+  #personsListPanel .overview-grid-wrap {overflow:visible}
+  #personsListPanel table,#personsListPanel tbody {display:block;min-width:0!important;width:100%!important;font-size:14px}
+  #personsListPanel colgroup,#personsListPanel thead {display:none}
+  #personsListPanel tbody tr {display:flex;flex-direction:column;height:auto;gap:.4rem;border:1px solid #ccd9d7;border-radius:.65rem;margin:.65rem 0;padding:.8rem;background:white}
+  #personsListPanel tbody td {display:grid;grid-template-columns:minmax(5.3rem,32%) 1fr;align-items:start;gap:.4rem;width:auto!important;max-width:none!important;white-space:normal;overflow-wrap:anywhere;text-overflow:clip;border:0;padding:0;height:auto}
+  #personsListPanel tbody td[data-label]::before {content:attr(data-label);color:#52696c;font-size:.9em}
+  #personsListPanel tbody td:nth-child(2),#personsListPanel td[colspan] {display:block;font-size:1.1em}
+  #personsListPanel tbody td:nth-child(2)::before {display:none}
+  #personsListPanel tbody td:first-child {order:1}
+  #personsListPanel tbody td:empty {display:none}
+  .persons-card-state {display:block;font-size:.85em;font-weight:normal}
+  #personsListPanel .overview-actions-inline {display:flex;flex-wrap:wrap;gap:.2rem}
+  #personsListPanel .overview-actions-inline button {min-width:32px;min-height:32px!important}
+}

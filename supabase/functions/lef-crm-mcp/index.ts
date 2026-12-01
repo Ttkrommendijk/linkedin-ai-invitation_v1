@@ -325,6 +325,58 @@ async function searchContacts(args: any, userId: string) {
   return { contacts: matches, count: matches.length, generated_at: new Date().toISOString() };
 }
 
+// Existing shared campaign catalog; member visibility is constrained by contact ownership.
+async function listCampaignMembers(args: any, userId: string) {
+  const hasId = args?.campaign_id != null;
+  const hasName = args?.campaign_name != null;
+  if (hasId === hasName) throw new Error("provide exactly one of campaign_id or campaign_name");
+  const campaignId = hasId ? uuid(args.campaign_id, "campaign_id") : null;
+  const campaignName = hasName ? boundedText(args.campaign_name, "campaign_name", 500, true) : null;
+  const limit = integerLimit(args?.limit, 50, 100);
+  const after = args?.after == null ? null : uuid(args.after, "after");
+  if (args?.include_archived != null && typeof args.include_archived !== "boolean") {
+    throw new Error("include_archived must be a boolean");
+  }
+  // A standalone eq value is literal text; quotes become part of the name.
+  // URL-encode the value so punctuation cannot introduce query parameters.
+  const filter = campaignId ? `campaign_id=eq.${campaignId}` : `campaign_name=eq.${encodeURIComponent(campaignName!)}`;
+  const campaigns = await db(`campaign?${filter}&select=campaign_id,campaign_name,archived&order=campaign_id.asc&limit=2`);
+  if (!campaigns.length) throw new Error("campaign was not found");
+  if (campaigns.length !== 1) {
+    return { ambiguous: true, matches: campaigns, required_action: "Choose one campaign and call again with campaign_id." };
+  }
+  const campaign = campaigns[0];
+  const id = uuid(campaign.campaign_id, "campaign_id");
+  const rows = await db(`linkedin_invitations?uuid=eq.${uuid(userId, "user_id")}${args?.include_archived ? "" : "&archived=eq.false"}&select=id,full_name,company_id,company,email,headline,status,accepted,archived,linkedin_url,person_campaign!inner(campaign_id,person_id)&person_campaign.campaign_id=eq.${id}&order=id.asc&limit=${limit}${after ? "&id=gt." + after : ""}`);
+  let previous = after;
+  for (const row of rows) {
+    const personId = uuid(row.id, "person_id");
+    if (previous && personId <= previous) throw new Error("campaign member page did not advance");
+    previous = personId;
+  }
+  const companyIds = [...new Set(rows.map((row: any) => row.company_id).filter(Boolean).map((value: unknown) => uuid(value, "company_id")))];
+  const companies = companyIds.length ? await db(`company?company_id=in.(${companyIds.join(",")})&select=company_id,company_name`) : [];
+  const companyById = new Map(companies.map((row: any) => [row.company_id, row.company_name]));
+  const members = rows.map((row: any) => ({
+    campaign_id: id,
+    campaign_name: campaign.campaign_name,
+    person_id: row.id,
+    person_name: row.full_name,
+    company_id: row.company_id || null,
+    company_name: companyById.get(row.company_id) || row.company || null,
+    email: row.email || null,
+    role: row.headline || null,
+    membership: { campaign_id: id, person_id: row.id },
+    status: row.status || null,
+    accepted: row.accepted ?? null,
+    archived: row.archived,
+    linkedin_url: row.linkedin_url || null,
+  }));
+  // A short page may be a server cap: only an empty page proves completion.
+  return { campaign, members, count: members.length, next_after: rows.length ? rows[rows.length - 1].id : null,
+    status_source: "linkedin_invitations.status", membership_source: "person_campaign", generated_at: new Date().toISOString() };
+}
+
 async function listRecentInteractions(args: any, userId: string) {
   const limit = integerLimit(args?.limit, 20, 100);
   const since = timestamp(args?.since, "since");
@@ -665,6 +717,7 @@ const allTools = [
 
 
   { name: "list_recent_interactions", description: "List the authenticated user's latest CRM interactions (notes, email, WhatsApp, LinkedIn, phone, or meetings) with linked person, company, and deal context. Use this for questions such as who the user contacted most recently. Read-only.", inputSchema: { type: "object", properties: { since: { type: "string", format: "date-time" }, contact_id: { type: "string", format: "uuid" }, company_id: { type: "string", format: "uuid" }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
+  { name: "list_campaign_members", description: "Read a page of CRM campaign members owned by the authenticated user. Provide exactly one campaign_id or exact campaign_name; duplicate names require selecting an ID. Returns campaign, person/company IDs and names, email, role, membership and CRM contact status (not a separate campaign lifecycle status). Active contacts by default; include_archived includes archived contacts. Follow next_after until null, even for short pages. Does not send messages or change CRM.", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, inputSchema: { type: "object", additionalProperties: false, oneOf: [{ required: ["campaign_id"] }, { required: ["campaign_name"] }], properties: { campaign_id: { type: "string", format: "uuid" }, campaign_name: { type: "string", minLength: 1, maxLength: 500 }, after: { type: "string", format: "uuid" }, limit: { type: "integer", minimum: 1, maximum: 100, default: 50 }, include_archived: { type: "boolean", default: false } } } },
   { name: "search_contacts", description: "Search the authenticated user's CRM contacts by person name, company, job title or role, or email. Use role for questions such as who is the CIO of a company. Read-only.", inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 300 }, company: { type: "string", maxLength: 300 }, role: { type: "string", maxLength: 300 }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
   { name: "get_contact_context", description: "Get one CRM contact with company details, recent interactions, and linked reminders. If a text query is ambiguous, returns candidates instead of guessing. Read-only.", inputSchema: { type: "object", properties: { contact_id: { type: "string", format: "uuid" }, query: { type: "string", maxLength: 300 }, interaction_limit: { type: "integer", minimum: 1, maximum: 50 } } } },
   { name: "get_company_context", description: "Get one company with known people and roles, recent interactions, deals, and linked reminders. If a text query is ambiguous, returns candidates instead of guessing. Read-only.", inputSchema: { type: "object", properties: { company_id: { type: "string", format: "uuid" }, query: { type: "string", maxLength: 300 }, interaction_limit: { type: "integer", minimum: 1, maximum: 50 } } } },
@@ -685,7 +738,7 @@ const allTools = [
   { name: "reopen_reminder", description: "Reopen one completed or cancelled reminder after explicit user confirmation.", inputSchema: { type: "object", required: ["reminder_id","confirmed"], properties: { reminder_id: { type: "string", format: "uuid" }, confirmed: { type: "boolean", const: true }, reason: { type: "string" } } } },
 ];
 
-const allowedToolNames = new Set(["create_company","create_contact","create_interaction","update_interaction","update_contact","update_deal","list_recent_interactions","search_contacts","get_contact_context","get_company_context","get_crm_email_status","list_campaign_email_contacts","prepare_crm_email","send_crm_email","get_crm_email"]);
+const allowedToolNames = new Set(["create_company","create_contact","create_interaction","update_interaction","update_contact","update_deal","list_recent_interactions","search_contacts","get_contact_context","get_company_context","get_crm_email_status","list_campaign_email_contacts","list_campaign_members","prepare_crm_email","send_crm_email","get_crm_email"]);
 const tools = allTools.filter((tool) => allowedToolNames.has(tool.name));
 const emailService = createEmailService({ db, env: (name: string) => Deno.env.get(name) });
 
@@ -700,6 +753,7 @@ async function callTool(name: string, args: any, user: any) {
   if (name === "update_deal") return updateDeal(args || {}, user.id);
   if (name === "update_reminder") return updateReminder(args || {}, user.id);
   if (name === "list_recent_interactions") return listRecentInteractions(args || {}, user.id);
+  if (name === "list_campaign_members") return listCampaignMembers(args || {}, user.id);
   if (name === "search_contacts") return searchContacts(args || {}, user.id);
   if (name === "get_contact_context") return getContactContext(args || {}, user.id);
   if (name === "get_company_context") return getCompanyContext(args || {}, user.id);

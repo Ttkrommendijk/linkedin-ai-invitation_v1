@@ -191,9 +191,10 @@
       companyName = companyName || safeTrim(personRow?.company);
       headline = headline || safeTrim(personRow?.headline);
     }
-    if (!linkedinUrl) return;
+    if (!linkedinUrl && !personId) return;
     if (globalObj.openPersonDetailsFromOverviewRow) {
       await globalObj.openPersonDetailsFromOverviewRow({
+        person_id:personId,
         url: linkedinUrl,
         name: personName,
         company: companyName,
@@ -288,20 +289,75 @@
     renderDeals();
   }
 
+  async function loadScheduled() {
+    const panel = getEl("todoScheduledPanel");
+    panel.textContent = "Carregando mensagens…";
+    try {
+      const result = await sendRuntimeMessage("CRM_MANUAL_WHATSAPP",{payload:{action:"list-communications"}},{timeoutMs:30000});
+      const messages = result.data?.data?.messages;
+      if (!result.ok || !Array.isArray(messages)) throw Error("Não foi possível carregar a fila.");
+      panel.textContent = messages.length ? "" : "Nenhuma comunicação programada.";
+      for (const row of messages) {
+        const card = document.createElement("details");
+        const summary = document.createElement("summary");
+        const isEmail = row.channel === "email";
+        const icon = document.createElement("span");
+        icon.setAttribute("aria-hidden","true");
+        const source = getEl(isEmail ? "emailProfileBtn" : "whatsappProfileBtn");
+        for (const child of source.childNodes) icon.append(child.cloneNode(true));
+        icon.className = isEmail ? "scheduled-email-icon" : "note-type-whatsapp-icon";
+        const time = document.createElement("time");
+        time.dateTime = row.scheduled_at;
+        time.textContent = new Date(row.scheduled_at).toLocaleString(undefined, {dateStyle:"short",timeStyle:"short"});
+        const channel = document.createElement("span");
+        channel.textContent = isEmail ? "E-mail" : "WhatsApp";
+        summary.append(icon, channel, time);
+        const recipient = document.createElement("span");
+        recipient.className = "scheduled-recipient";
+        recipient.textContent = [row.full_name?.trim() || row.destination, row.company?.trim()].filter(Boolean).join(" \u00b7 ");
+        if (recipient.textContent) summary.append(recipient);
+        card.append(summary);
+        if (row.full_name?.trim() && row.destination) {
+          const address = document.createElement("strong");
+          address.textContent = row.destination;
+          card.append(address);
+        }
+        const context = document.createElement("p");
+        context.textContent = [row.campaign ? "Campanha " + row.campaign : "Manual",row.preview ? "Prévia · envio automático desativado" : ""].filter(Boolean).join(" · ");
+        card.append(context);
+        if (row.channel==="whatsapp" && row.sender_phone) {
+          const from = document.createElement("p");
+          from.textContent = (row.sender_user_id ? "Meu número · " : "Número da empresa · ") + row.sender_phone;
+          card.append(from);
+        }
+        if (row.channel==="email" && row.subject) {
+          const subject = document.createElement("p");
+          subject.textContent = row.subject;
+          card.append(subject);
+        }
+        const body = document.createElement("p");
+        body.textContent = row.body;
+        card.append(body);
+        panel.append(card);
+      }
+    } catch (err) { panel.textContent = getErrorMessage(err); }
+  }
+
   function setActiveTodoTab(which) {
-    state.active = which === "deals" ? "deals" : "notes";
-    const notesActive = state.active === "notes";
-    getEl("todoNotesTabBtn")?.classList.toggle("active", notesActive);
-    getEl("todoDealsTabBtn")?.classList.toggle("active", !notesActive);
-    const notesPanel = getEl("todoNotesPanel");
-    const dealsPanel = getEl("todoDealsPanel");
-    if (notesPanel) notesPanel.hidden = !notesActive;
-    if (dealsPanel) dealsPanel.hidden = notesActive;
+    state.active = which;
+    for (const [key,suffix] of [["notes","Notes"],["deals","Deals"],["scheduled","Scheduled"]]) {
+      getEl("todo"+suffix+"TabBtn")?.classList.toggle("active",key===which);
+      const panel = getEl("todo"+suffix+"Panel");
+      if (panel) panel.hidden = key!==which;
+    }
+    if (which==="scheduled") { loadScheduled(); return; }
+    const notesActive = which==="notes";
     if (notesActive && !state.loadedNotes) loadNotes().catch((e) => { const el = getEl("todoNotesStatus"); if (el) el.textContent = getErrorMessage(e); });
     if (!notesActive && !state.loadedDeals) loadDeals().catch((e) => { const el = getEl("todoDealsStatus"); if (el) el.textContent = getErrorMessage(e); });
   }
 
   function bindEvents() {
+    getEl("todoScheduledTabBtn")?.addEventListener("click", () => setActiveTodoTab("scheduled"));
     getEl("todoNotesTabBtn")?.addEventListener("click", () => setActiveTodoTab("notes"));
     getEl("todoDealsTabBtn")?.addEventListener("click", () => setActiveTodoTab("deals"));
     ["todoNotesStatusFilter", "todoNotesTypeFilter", "todoNotesDateFilter", "todoNotesSearch"].forEach((id) => {

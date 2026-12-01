@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LEF LinkedIn Invite Generator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Extracts LinkedIn profile context and generates a personalized invite via OpenAI, then copies to clipboard.",
   "permissions": [
     "activeTab",
@@ -16,7 +16,9 @@
     "https://www.linkedin.com/*",
     "https://br.linkedin.com/*",
     "https://web.whatsapp.com/*",
+    "https://campaigns.lef.tec.br/*",
     "https://api.openai.com/*",
+    "https://crm.lef.tec.br/*",
     "https://nkhujuqjnbzsfqyqfndc.supabase.co/*"
   ],
   "action": {

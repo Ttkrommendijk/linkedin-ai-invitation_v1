@@ -403,7 +403,7 @@ class BrowserTests(unittest.TestCase):
         page = self.context.new_page()
         self.runner.navigate(page,URL)
         self.runner.navigate(page,'https://www.linkedin.com/company/fixture/')
-        self.assertEqual(self.runner.scheduler.state()['used'],dict(invite=0,profile=1,company=1))
+        self.assertEqual(self.runner.scheduler.state()['used'],dict(invite=0,message=0,profile=1,company=1))
 
     def test_missing_company_dry_run_continues_without_writes(self):
         self.missing_company_fixture()

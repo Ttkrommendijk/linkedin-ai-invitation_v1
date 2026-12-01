@@ -580,3 +580,36 @@ authentication contract or invitation automation behavior changed.
 The rebuilt executable passed popup/side-panel smoke checks. A live synthetic
 prompt request explicitly selecting `gpt-5.6-sol` with `low` reasoning returned
 the expected text. API routing was verified with mocked HTTP, not a paid API call.
+
+
+## Personalized LinkedIn messages (2026-09-23)
+
+The executable now includes a first-message node alongside invitations. See
+[LinkedIn message node](linkedin-message-node.md) for setup, exact-draft batch
+review, recovery and the distinction between offline verification and live sending.
+
+## Explicit one-person schedule override (2026-09-24)
+
+At the user request, Start now (one person) appears during an active schedule
+wait. It overrides working hours, spacing and rolling caps for that person only,
+for up to ten minutes. Counts are retained and the override is logged locally.
+Completion, skip, pause, error or restart clears it. Valid communication approval
+is still required; the override cannot extend approval, bypass a LinkedIn warning
+or retry an attempted/uncertain send. Page loading and confirmation waits cannot
+be forced. Normal scheduling applies again to the next person.
+
+### Restored extension worker startup (2026-09-25)
+
+The CRM contract check now wakes the extension with a page-origin runtime message
+and a 10-second response deadline. Direct evaluation of a restored MV3 worker
+could hang at about:blank before the GUI loaded. A repeated-launch regression
+checks startup twice against the same persistent browser profile. No CRM or
+LinkedIn operations occur in this startup handshake.
+
+### Background window operation (2026-09-25)
+
+Automated browsing, scrolling, clicking, message processing, approval waits and
+error handling no longer activate the browser or LEF window. Show LinkedIn still
+brings the browser forward when explicitly clicked. Startup opens Chrome normally.
+Keep the browser open behind other applications; minimized operation is not yet
+validated. Errors and pending approvals remain visible in LEF without raising it.

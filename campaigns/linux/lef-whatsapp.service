@@ -1,0 +1,22 @@
+[Unit]
+Description=LEF WhatsApp linked device
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lef-whatsapp
+WorkingDirectory=/opt/lef-whatsapp
+EnvironmentFile=/etc/lef-whatsapp.env
+Environment=BRIDGE_STATE_DIR=/var/lib/lef-whatsapp
+StateDirectory=lef-whatsapp
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node bridge.js
+Restart=on-failure
+RestartPreventExitStatus=77
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

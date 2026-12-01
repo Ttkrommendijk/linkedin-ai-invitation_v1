@@ -10,11 +10,12 @@ let batchNonce = null;
 const waiting = new Set(['queued', 'working', 'awaiting_approval']);
 const attention = new Set(['error', 'ambiguous', 'confirmed_sync_error', 'confirmed']);
 const outcomes = {queued:'Waiting', working:'In progress', awaiting_approval:'Awaiting your approval',
+  message_sent:'Message confirmed', skipped_message:'Skipped by message checks',
   dry_run:'Dry-run checked · not sent', invited:'Invitation confirmed', connected_reconciled:'Already connected · CRM updated',
   skipped_pending:'Skipped · invitation pending', skipped_crm:'Skipped · CRM already records contact',
   skipped_manual:'Excluded by you', skipped_user:'Skipped by you', resume_excluded:'Before resume point', error:'Needs attention · not sent',
   ambiguous:'Send uncertain · manual review', confirmed_sync_error:'Sent · CRM update needed', confirmed:'Sent · updating CRM'};
-const steps = {queued:'Waiting', open:'Opening profile', open_profile:'Opening profile', wait_profile:'Waiting for profile',
+const steps = {message_draft:'Generating draft',message_profile:'Checking connection',message_browse:'Reading profile',message_chat:'Checking chat / preparing draft',message_send:'Sending approved message',message_confirm:'Checking message confirmation',message_confirmation:'Message confirmed',message_sync:'Updating CRM',queued:'Waiting', open:'Opening profile', open_profile:'Opening profile', wait_profile:'Waiting for profile',
   browse:'Reviewing profile', inspect:'Checking connection', crm:'Checking person and company', company:'Checking company',
   company_selection:'Selecting employer', ready:'Checks complete', approval:'Approval', connect:'Connect',
   menu_connect:'Connect menu', connect_intent:'Connect clicked', dialog:'Invitation dialog', send_intent:'Send attempted',
@@ -57,7 +58,7 @@ el('crm').addEventListener('load', () => {
   showView(currentView);
   el('crm-container').classList.add('ready');
 });
-for (const action of ['load','start','pause','skip','review','approve','approve_batch','retry','sync','browser']) {
+for (const action of ['load','start','force_start','pause','skip','review','approve','approve_batch','retry','sync','browser']) {
   el(action).addEventListener('click', () => {
     window.lefCommands.push({action, dry: el('dry').checked, resume: el('resume').value.trim(), approval: window.lefApproval,
       batch:true, batch_nonce:batchNonce});
@@ -73,12 +74,17 @@ function modeChanged() {
   const dry = el('dry').checked;
   el('mode-help').textContent = dry ? 'Check profiles only. No invitations or CRM updates.' : 'Live mode. Approve the displayed batch once before it starts.';
   el('start').textContent = dry ? 'Start dry-run' : 'Start invitations';
+  if(latestState.node==='messages') {
+    el('mode-help').textContent=dry?'Prepare the queue using AI, without the sending gap. Browsing limits apply. No messages or CRM writes.':'Review the saved drafts, then approve scheduled drip sending.';
+    el('start').textContent=dry?'Prepare message drafts':'Review message batch';
+  }
 }
 el('dry').addEventListener('change', modeChanged);
+el('dry').addEventListener('change',()=>{if(latestState.node==='messages')window.lefRender(latestState);});
 function renderResults(state) {
   const rows = state.rows || [];
   const filter = el('result-filter').value;
-  const signature = JSON.stringify([rows, filter, state.running]);
+  const signature = JSON.stringify([rows, filter, state.running, state.drafts, state.node]);
   if (signature === renderedRows) return;
   renderedRows = signature;
   const visible = rows.filter(row => filter === 'all' || (filter === 'waiting' ? waiting.has(row.outcome) : filter === 'attention' ? attention.has(row.outcome) : !waiting.has(row.outcome)));
@@ -98,16 +104,19 @@ function renderResults(state) {
     function action(label,action) {
       const button=document.createElement('button');button.type='button';button.textContent=label;
       button.disabled=Boolean(state.running);button.title=state.running?'Pause before editing the queue.':label;
-      button.addEventListener('click',()=>{window.lefCommands.push({action,url:row.url});button.disabled=true;});
+      if(action==='verify_message')button.title='Check existing delivery and update CRM only if confirmed. Never sends a message. Turn off dry-run first.';
+      button.addEventListener('click',()=>{window.lefCommands.push({action,url:row.url,...(action==='verify_message'?{dry:el('dry').checked}:{})});button.disabled=true;});
       cells[3].append(button);
     }
     if(eligible){action('Skip person','exclude_person');if(row.company)action('Skip company','exclude_company');}
     else if(row.outcome==='skipped_manual' && !row.send_attempted)action('Restore','restore_person');
+    if(state.node==='messages' && row.send_attempted && !row.confirmed)action('Verify sent message','verify_message');
     const badge = document.createElement('span');
-    badge.className = 'outcome' + (attention.has(row.outcome) ? ' attention' : row.outcome === 'invited' || row.outcome === 'connected_reconciled' ? ' success' : '');
-    badge.textContent = outcomes[row.outcome] || row.outcome; cells[4].append(badge);
+    badge.className = 'outcome' + (attention.has(row.outcome) ? ' attention' : ['invited','message_sent','connected_reconciled'].includes(row.outcome) ? ' success' : '');
+    badge.textContent = state.node==='messages' && row.outcome==='dry_run'?'Draft ready - not sent':outcomes[row.outcome] || row.outcome; cells[4].append(badge);
     cells[5].textContent = steps[row.step] || row.step;
     cells[6].textContent = row.error || (row.outcome === 'queued' ? 'Ready when you press Start.' : '');
+    if(state.node==='messages' && state.drafts?.[row.url]?.text){const preview=document.createElement('pre');preview.className='message-draft';preview.textContent=state.drafts[row.url].text;cells[6].append(preview);}
     body.append(tr);
   }
   el('results').replaceChildren(body);
@@ -175,17 +184,25 @@ chrome.storage.local.get(widthKey).then(saved => {
   resultsTable.dataset.widthsReady = 'true';
 });
 window.lefRender = state => {
+  const nodeChanged=latestState.node!==state.node;
   latestState = state;
+  if(nodeChanged)el('dry').checked=true;
+  modeChanged();
+  renderMessageNode(state);
   const rows = state.rows || [];
   const request = state.batch_request;
   if (request && batchNonce !== request.nonce) {
     batchNonce = request.nonce;
     el('batch-description').textContent = `${request.urls.length} recipients in saved order. Maximum ${request.urls.length} invitations. Review this exact list before starting.`;
+    el('batch-title').textContent=state.node==='messages'?'Approve these exact messages':'Approve this invitation batch';
+    el('batch-send-description').textContent=state.node==='messages'?'Send the exact drafts below from the signed-in LinkedIn account. Existing conversations and uncertain prior sends are skipped.':'Send invitations without a note from the signed-in LinkedIn account. Connected, pending and previously attempted profiles are skipped.';
+    if(state.node==='messages')el('batch-description').textContent=`${request.urls.length} recipients. Review each recipient and message before approving this batch.`;
     const names = new Map(rows.map(row => [row.url, row.name]));
     const list = document.createDocumentFragment();
     for (const url of request.urls) {
       const item = document.createElement('li');
       item.textContent = names.get(url) ? `${names.get(url)} — ${url}` : url;
+      if(request.drafts?.[url]){const draft=document.createElement('pre');draft.className='message-draft';draft.textContent=request.drafts[url];item.append(draft);}
       list.append(item);
     }
     el('batch-recipients').replaceChildren(list);
@@ -204,7 +221,7 @@ window.lefRender = state => {
   el('result-count').textContent = rows.length;
   el('waiting-count').textContent = count(r => waiting.has(r.outcome));
   el('checked-count').textContent = count(r => r.outcome === 'dry_run');
-  el('sent-count').textContent = count(r => r.outcome === 'invited');
+  el('sent-count').textContent = count(r => ['invited','message_sent'].includes(r.outcome));
   el('skipped-count').textContent = count(r => r.outcome.startsWith('skipped') || ['connected_reconciled','resume_excluded'].includes(r.outcome));
   el('error-count').textContent = count(r => attention.has(r.outcome));
   const selection = rows.length ? `${rows.length} saved recipients · ${state.campaign || 'saved selection'}. Grid filter changes do not replace this saved batch.` : 'No recipients loaded.';
@@ -213,12 +230,14 @@ window.lefRender = state => {
   el('load').textContent = rows.length ? 'Resume saved recipients' : 'Load recipients';
   el('resume-options').hidden = rows.length > 0;
   for (const id of ['load','review','retry','sync','dry','resume']) el(id).disabled = state.running;
-  el('start').disabled = state.running || !rows.some(r => waiting.has(r.outcome) && !r.send_attempted);
+  el('start').disabled = state.running || !rows.some(r => (waiting.has(r.outcome) || (state.node==='messages' && !el('dry').checked && r.outcome==='dry_run')) && !r.send_attempted);
   el('pause').disabled = !state.running;
+  el('force_start').hidden = !state.can_force_start;
+  el('force_start').disabled = Boolean(state.schedule?.hold);
   el('skip').disabled = !state.current;
   el('review').disabled ||= !rows.some(r => r.outcome === 'dry_run' && !r.send_attempted);
   el('retry').disabled ||= !rows.some(r => r.outcome === 'error' && !r.send_attempted);
-  el('sync').disabled ||= !rows.some(r => r.confirmed && r.outcome !== 'invited');
+  el('sync').disabled ||= !rows.some(r => r.confirmed && !['invited','message_sent'].includes(r.outcome));
   renderResults(state);
   if (loadRequested && rows.length) { loadRequested = false; showView('results'); }
 };
@@ -234,6 +253,7 @@ el('schedule-form').addEventListener('input', () => { scheduleDirty = true; });
 el('schedule-form').addEventListener('submit', event => {
   event.preventDefault();
   const settings = {window_hours:Number(el('limit-window').value), invites:Number(el('limit-invites').value), gap_minutes:Number(el('limit-gap').value),
+    messages:Number(el('limit-messages').value),
     profiles:Number(el('limit-profiles').value), companies:Number(el('limit-companies').value),
     start:el('work-start').value, end:el('work-end').value,
     days:[...el('work-days').querySelectorAll('input:checked')].map(e => Number(e.value))};
@@ -252,7 +272,7 @@ function renderStartEstimate(state) {
   if (state.running && state.next_action_at) {
     el('next-action').textContent = `Next eligible action: ${format(state.next_action_at)} Sao Paulo`;
   } else if (estimate) {
-    const eligible = (state.rows || []).some(r => waiting.has(r.outcome) && !r.send_attempted);
+    const eligible = (state.rows || []).some(r => (waiting.has(r.outcome) || (state.node==='messages' && r.outcome==='dry_run' && !el('dry').checked)) && !r.send_attempted);
     el('next-action').textContent = !eligible ? 'Load or requeue recipients before starting.'
       : !estimate.at ? `Cannot start: ${estimate.reason}`
       : `If you press Start now: ${estimate.reason === 'Ready now' ? 'ready now' : format(estimate.at) + ' Sao Paulo'} — ${estimate.reason}. Live sending still requires approval and fresh profile checks.`;
@@ -273,6 +293,7 @@ window.lefRender = state => {
     for (const [id,key] of [['limit-invites','invites'],['limit-gap','gap_minutes'],['limit-profiles','profiles'],['limit-companies','companies'],['work-start','start'],['work-end','end']]) el(id).value = s[key];
     el('work-days').querySelectorAll('input').forEach(e => { e.checked = s.days.includes(Number(e.value)); });
     el('limit-window').value = s.window_hours || 24;
+    el('limit-messages').value = s.messages || 10;
     scheduleSignature = signature;
   }
   el('schedule-form').querySelectorAll('input,select,button').forEach(e => { e.disabled = state.running; });
@@ -281,6 +302,47 @@ window.lefRender = state => {
   el('clear-hold').disabled = state.running;
   const u = schedule.used;
   el('budget-status').textContent = `Rolling ${s.window_hours || 24}h used: invitations ${u.invite}/${s.invites} | profile loads ${u.profile}/${s.profiles} | company loads ${u.company}/${s.companies}`;
+  el('budget-status').textContent += ` | messages ${u.message || 0}/${s.messages || 10}`;
   el('next-action').textContent = state.next_action_at ? `Next eligible action: ${new Date(state.next_action_at*1000).toLocaleString('en-GB',{timeZone:'America/Sao_Paulo'})} Sao Paulo` : '';
   renderStartEstimate(state);
 };
+
+// Node configuration is executable-only; CRM prompt records remain read-only here.
+let messageConfigSignature='';
+let messagePromptRows=[];
+for(const button of document.querySelectorAll('[data-node]'))button.addEventListener('click',()=>window.lefCommands.push({action:'select_node',node:button.dataset.node}));
+function renderMessageNode(state){
+ const messages=state.node==='messages';
+ el('message-node').hidden=!messages;
+ el('sent-label').textContent=messages?'Messages sent':'Invited';
+ document.querySelectorAll('[data-node]').forEach(button=>{button.disabled=state.running;button.classList.toggle('selected',button.dataset.node===(state.node || 'invitations'));});
+ el('recipients-view').querySelector('h2').textContent=messages?'Who should receive a message?':'Who are we inviting?';
+ el('message-node-form').querySelectorAll('input,textarea,select,button').forEach(e=>e.disabled=state.running);
+ if(state.status?.startsWith('Message node saved.'))el('message-config-status').textContent=state.status;
+ const config=state.message_config || {},signature=JSON.stringify(config);
+ if(messageConfigSignature!==signature){
+  for(const [id,key] of [['node-prompt','prompt'],['node-strategy','strategy'],['node-model','model'],['node-reasoning','reasoning']])el(id).value=config[key] || '';
+  el('node-language').value=config.language || 'Portuguese';
+  el('message-prompt').value=config.prompt_id || '';
+  messageConfigSignature=signature;
+ }
+}
+el('reload-message-prompts').addEventListener('click',async()=>{
+ try{
+  const result=await chrome.runtime.sendMessage({type:'GET_PROMPTS'});
+  if(!result?.ok)throw Error(result?.error?.message || 'Could not load prompts. Sign in to LEF first.');
+  messagePromptRows=(result.prompts || []).map(p=>({id:String(p.prompt_id ?? p.id ?? ''),name:p.prompt_name ?? p.name ?? '',text:p.prompt_text ?? p.prompt ?? ''}));
+  el('message-prompt').replaceChildren(new Option('Choose a prompt',''));
+  for(const p of messagePromptRows)el('message-prompt').add(new Option(p.name,p.id));
+  el('message-prompt').value=latestState.message_config?.prompt_id || '';
+  el('message-config-status').textContent='Saved prompts loaded.';
+ }catch(e){el('message-config-status').textContent=e.message;}
+});
+el('message-prompt').addEventListener('change',()=>{const prompt=messagePromptRows.find(p=>p.id===el('message-prompt').value);if(prompt)el('node-prompt').value=prompt.text;});
+el('use-saved-strategy').addEventListener('click',async()=>{const saved=await chrome.storage.sync.get('strategyCore');el('node-strategy').value=saved.strategyCore || '';});
+el('message-node-form').addEventListener('submit',event=>{
+ event.preventDefault();
+ window.lefCommands.push({action:'save_message_node',config:{prompt_id:el('message-prompt').value,prompt:el('node-prompt').value,strategy:el('node-strategy').value,
+  language:el('node-language').value,model:el('node-model').value,reasoning:el('node-reasoning').value}});
+ el('message-config-status').textContent='Saving message node...';
+});

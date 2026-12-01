@@ -279,6 +279,21 @@
     }
   }
 
+function personProfileUrl(value) {
+  try {
+    let input = value.trim();
+    if (/^https?%3a/i.test(input)) input = decodeURIComponent(input);
+    const links = input.match(/https:\/\/[^\s<>"\u201c\u201d]+/gi) || [];
+    if (links.length !== 1) return "";
+    const u = new URL(links[0]);
+    if (u.protocol === "https:" && !u.username && !u.password && !u.port &&
+        /^(?:[a-z]+\.)?linkedin\.com$/i.test(u.hostname) &&
+        /^\/in\/(?:[a-z0-9_-]|%[a-f0-9]{2})+\/?$/i.test(u.pathname)) {
+      return "https://www.linkedin.com" + u.pathname.replace(/\/?$/, "/");
+    }
+  } catch {}
+  return "";
+}
   globalObj.LEFUtils = Object.freeze({
     DEBUG,
     debugLog,
@@ -287,6 +302,7 @@
     normalizeWhitespace,
     isLinkedInProfileLikeUrl,
     canonicalizeLinkedInUrl,
+    personProfileUrl,
     sanitizeHeadlineJobTitle,
     cleanText,
     sanitizeExcerpt,

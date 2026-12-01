@@ -100,8 +100,7 @@ function getPersonPhoneValue() {
 return getValidContactValue(PopupState.dbInvitationRow?.phone);
 }
 function normalizeWhatsappPhone(value) {
-const digits = getValidContactValue(value).replace(/\D/g, "");
-return digits.length >= 8 ? digits : "";
+return globalObj.LEFWhatsAppComposer.phoneDigits(getValidContactValue(value));
 }
 function setContactActionVisible(el, visible) {
 if (!el) return;
@@ -125,8 +124,12 @@ setContactActionVisible(emailProfileBtnEl, showEmail);
 setContactActionVisible(whatsappProfileBtnEl, showWhatsapp);
 }
 function openEmailForCurrentPerson() {
-const email = getPersonEmailValue(); if (!email) return;
-window.open(`mailto:${encodeURIComponent(email)}`, "_blank");
+return openEmailForAddress(getPersonEmailValue());
+}
+function openEmailForAddress(value, message = "") {
+const email = getValidContactValue(value); if (!email) return;
+const body = message ? `?body=${encodeURIComponent(String(message).replace(/\r?\n/g, "\r\n"))}` : "";
+window.open(`mailto:${encodeURIComponent(email)}${body}`, "_blank");
 }
 async function openExternalAppUrl({ targetUrl, appUrlPatterns }) {
 const url = safeTrim(targetUrl);
@@ -154,16 +157,19 @@ window.open(url, "_blank");
 }
 }
 async function openWhatsappForCurrentPerson() {
-const phone = normalizeWhatsappPhone(getPersonPhoneValue()); if (!phone) return;
-await openExternalAppUrl({
-targetUrl: `https://web.whatsapp.com/send?phone=${encodeURIComponent(phone)}`,
-appUrlPatterns: ["https://web.whatsapp.com/*"],
-});
+return openWhatsappForPhone(getPersonPhoneValue(), "", PopupState.dbInvitationRow?.full_name, PopupState.dbInvitationRow?.id);
 }
-function renderProfileEditControls() { const isCompanyProfileMode = requireFn("isCompanyProfileMode");
+function openWhatsappForPhone(value, message = "", name = "", personId) {
+return globalObj.LEFWhatsAppComposer.open(value, message, name, personId);
+}
+function renderProfileEditControls() { globalObj.LEFLushaUI?.render(); const isCompanyProfileMode = requireFn("isCompanyProfileMode");
+globalObj.PopupFreePromptDelivery?.refresh();
 const getDetailNameLinkedinUrl = requireFn("getDetailNameLinkedinUrl"); const isLinkedInProfileLikeUrl = requireFn("isLinkedInProfileLikeUrl");
 const isCompany = isCompanyProfileMode(); const isProfileEditMode = Boolean(globalObj.isProfileEditMode);
 const isProfileSaveInFlight = Boolean(globalObj.isProfileSaveInFlight); const dbCompanyRow = globalObj.dbCompanyRow || null;
+globalObj.document?.body?.classList.toggle("unlinked-person", !isCompany && Boolean(PopupState.dbInvitationRow?.id) && !PopupState.dbInvitationRow.linkedin_url);
+const attach = globalObj.document?.getElementById?.("attachPersonProfile");
+if (attach) attach.hidden = isCompany || isProfileEditMode || !PopupState.dbInvitationRow?.id || Boolean(PopupState.dbInvitationRow.linkedin_url);
 const detailNameUrl = getDetailNameLinkedinUrl(); const isDetailNameLinkable =
 !isProfileEditMode && isLinkedInProfileLikeUrl(detailNameUrl); if (enrichProfileBtnEl) {
 enrichProfileBtnEl.hidden = isProfileEditMode; enrichProfileBtnEl.disabled = isProfileEditMode;
@@ -472,7 +478,7 @@ const chipEl = document.createElement("span"); chipEl.className = "campaign-chip
 if (/^#[0-9a-f]{6}$/i.test(campaignColor)) { chipEl.style.backgroundColor = campaignColor;
 chipEl.style.color = PopupCampaignController?.pickCampaignTextColor?.(campaignColor) ||
 "#111827"; }
-chipEl.title = "Click to set campaign color"; const nameChipEl = document.createElement("span");
+chipEl.title = "Click to set tag color"; const nameChipEl = document.createElement("span");
 nameChipEl.className = "campaign-chip-name"; nameChipEl.textContent = campaignName;
 chipEl.appendChild(nameChipEl); const removeBtn = document.createElement("button");
 removeBtn.type = "button"; removeBtn.className = "campaign-chip-remove";
@@ -483,7 +489,7 @@ if (!personId) return; setFooterUpdatingStatus();
 try { const result = await sendRuntimeMessage("DB_UNLINK_PERSON_CAMPAIGN", {
 payload: { person_id: personId, campaign_id: campaignId }, });
 if (!result.ok) throw new Error(getErrorMessage(result.error)); await refreshCompanyPeopleListFn();
-setFooterStatus("Campaign link removed."); } catch (e) {
+setFooterStatus("Tag link removed."); } catch (e) {
 setFooterStatus(`DB error: ${getErrorMessage(e)}`); } finally {
 setFooterReady(); }
 }); chipEl.appendChild(removeBtn);
@@ -675,6 +681,7 @@ throw new Error("unlinkCompanyFromCurrentPerson is not yet extracted.");
 } function renderCompanySuggestions(term = "") {
 return searchCompaniesForEditDropdown(term);
 } globalObj.PopupCompanyController = Object.freeze({
+normalizeWhatsappPhone, openWhatsappForPhone, openEmailForAddress,
 bindCompanyEvents, getSelectedExistingCompanyForLink,
 setSelectedExistingCompanyForLinkState, getSelectedCompanyForEditDropdown,
 setSelectedCompanyForEditDropdown, getCompanySuggestionState,

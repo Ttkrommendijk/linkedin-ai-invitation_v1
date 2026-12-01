@@ -23,7 +23,7 @@ class ScheduleTests(unittest.TestCase):
         self.s.record('invite','ambiguous');self.s.record('profile','dryrun')
         self.ledger.db.close();self.ledger=Ledger(self.path);self.s=Scheduler(self.ledger,lambda:self.now)
         self.assertEqual(self.s.settings['invites'],15)
-        self.assertEqual(self.s.state()['used'],dict(invite=1,profile=1,company=0))
+        self.assertEqual(self.s.state()['used'],dict(invite=1,message=0,profile=1,company=0))
     def test_spacing_no_catchup_and_current_person_does_not_delay_own_send(self):
         self.s.record('person_start','a');self.s.due('invite',spacing=True)
         self.s.record('invite','a')
@@ -41,7 +41,7 @@ class ScheduleTests(unittest.TestCase):
         self.s.visit('https://www.linkedin.com/in/a/')
         with self.assertRaises(ScheduleWait):self.s.visit('https://www.linkedin.com/in/a/details/experience/')
         self.s.visit('https://www.linkedin.com/company/a/')
-        self.assertEqual(self.s.state()['used'],dict(invite=0,profile=1,company=1))
+        self.assertEqual(self.s.state()['used'],dict(invite=0,message=0,profile=1,company=1))
     def test_hold_survives_restart_and_never_expires_automatically(self):
         self.ledger.meta('execution_hold','restriction')
         self.now+=86400*10
@@ -79,12 +79,12 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ScheduleWait): self.s.due('invite')
         self.s.save({**DEFAULTS,'window_hours':12})
         self.s.due('invite')
-        self.assertEqual(self.s.state()['used'],dict(invite=0,profile=0,company=0))
+        self.assertEqual(self.s.state()['used'],dict(invite=0,message=0,profile=0,company=0))
         self.ledger.db.close();self.ledger=Ledger(self.path)
         self.s=Scheduler(self.ledger,lambda:self.now)
         self.assertEqual(self.s.settings['window_hours'],12)
         self.s.save({**DEFAULTS,'window_hours':24})
-        self.assertEqual(self.s.state()['used'],dict(invite=30,profile=30,company=30))
+        self.assertEqual(self.s.state()['used'],dict(invite=30,message=0,profile=30,company=30))
 
     def test_twelve_hour_exact_boundary_and_validation(self):
         self.s.save({**DEFAULTS,'window_hours':12})

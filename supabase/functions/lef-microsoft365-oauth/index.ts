@@ -1,16 +1,11 @@
+import { PROJECT_URL, SERVICE_KEY, TENANT_ID, CLIENT_ID, CLIENT_SECRET, GRAPH_SCOPES, db, sha256, encryptToken, tokenRequest, ownConnection, accessToken } from "./connection.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { TEAMS_SCOPE, teamsTools, createTeamsReader, targetFor, scopesFor } from "./teams-channel-read.mjs";
 
-const PROJECT_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
-const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const TENANT_ID = Deno.env.get("MS_ASSISTANT_TENANT_ID")!;
-const CLIENT_ID = Deno.env.get("MS_ASSISTANT_CLIENT_ID")!;
-const CLIENT_SECRET = Deno.env.get("MS_ASSISTANT_CLIENT_SECRET")!;
 const FUNCTION_URL = `${PROJECT_URL}/functions/v1/lef-microsoft365-oauth`;
 const CALLBACK_URL = `${FUNCTION_URL}/callback`;
 const AUTH_SERVER = `${PROJECT_URL}/auth/v1`;
-const GRAPH_SCOPES = "openid profile email offline_access User.Read Calendars.Read Calendars.ReadWrite Mail.Read Mail.ReadWrite";
 const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type, mcp-protocol-version, mcp-session-id", "access-control-allow-methods": "GET, POST, OPTIONS" };
 
 function automationKey() {
@@ -31,13 +26,6 @@ function toolText(data: unknown, isError = false) { return { content: [{ type: "
 function oauthChallenge() { return json({ error: "authentication_required" }, 401, { "www-authenticate": `Bearer resource_metadata="${FUNCTION_URL}/.well-known/oauth-protected-resource"` }); }
 function html(title: string, message: string, ok = true) { return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title></head><body style="font-family:system-ui;margin:3rem;max-width:44rem"><h1>${title}</h1><p>${message}</p><p>${ok ? "You can close this window and return to LEF Assistant." : "Return to LEF Assistant and try connecting again."}</p></body></html>`, { status: ok ? 200 : 400, headers: { "content-type": "text/html; charset=utf-8" } }); }
 
-async function db(path: string, init: RequestInit = {}) {
-  const response = await fetch(`${PROJECT_URL}/rest/v1/${path}`, { ...init, headers: { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, "content-type": "application/json", ...(init.headers || {}) } });
-  const body = await response.text();
-  if (!response.ok) throw new Error(`database request failed (${response.status}): ${body.slice(0, 300)}`);
-  return body ? JSON.parse(body) : null;
-}
-
 async function authenticate(req: Request) {
   const auth = req.headers.get("authorization") || "";
   if (!auth.toLowerCase().startsWith("bearer ")) return null;
@@ -47,16 +35,8 @@ async function authenticate(req: Request) {
   return { id: user.id as string, email: user.email as string };
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 function base64url(bytes: Uint8Array) { let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); }
-function base64(bytes: Uint8Array) { let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary); }
-function unbase64(value: string) { const binary = atob(value); return Uint8Array.from(binary, (c) => c.charCodeAt(0)); }
-async function sha256(value: string) { return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))); }
 async function stateHash(value: string) { return Array.from(await sha256(value), (b) => b.toString(16).padStart(2, "0")).join(""); }
-async function encryptionKey() { return crypto.subtle.importKey("raw", await sha256(CLIENT_SECRET), "AES-GCM", false, ["encrypt", "decrypt"]); }
-async function encryptToken(token: string) { const iv = crypto.getRandomValues(new Uint8Array(12)); const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await encryptionKey(), encoder.encode(token)); return { encrypted_refresh_token: base64(new Uint8Array(encrypted)), encryption_iv: base64(iv) }; }
-async function decryptToken(ciphertext: string, iv: string) { const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unbase64(iv) }, await encryptionKey(), unbase64(ciphertext)); return decoder.decode(plain); }
 
 function confirmed(args: any) { if (args?.confirmed !== true) throw new Error("explicit user confirmation is required"); }
 function timestamp(value: unknown, field: string) { if (typeof value !== "string" || Number.isNaN(Date.parse(value))) throw new Error(`${field} must be an ISO timestamp`); return new Date(value).toISOString(); }
@@ -74,14 +54,6 @@ async function beginConnection(userId: string, teamsRead = false) {
   const url = new URL("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize");
   url.searchParams.set("client_id", CLIENT_ID); url.searchParams.set("response_type", "code"); url.searchParams.set("redirect_uri", CALLBACK_URL); url.searchParams.set("response_mode", "query"); url.searchParams.set("scope", requestedScopes); url.searchParams.set("state", state); url.searchParams.set("code_challenge", challenge); url.searchParams.set("code_challenge_method", "S256"); url.searchParams.set("prompt", "select_account");
   return { authorization_url: url.toString(), expires_in_minutes: 10, requested_access: teamsRead ? "Read Teams channel messages accessible to your Microsoft account. LEF restricts reading to the configured HDI channel. Retain existing Outlook permissions. No Teams sending or editing." : "Read the signed-in user's Outlook mail and calendar, and create confirmed calendar planning blocks." };
-}
-
-async function tokenRequest(values: Record<string, string>) {
-  const form = new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...values });
-  const response = await fetch(`https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
-  const data = await response.json();
-  if (!response.ok) throw new Error(`Microsoft token request failed: ${data.error_description || data.error || response.status}`);
-  return data;
 }
 
 async function graph(path: string, token: string, timezone = "America/Sao_Paulo") {
@@ -144,24 +116,7 @@ async function callback(url: URL) {
   } catch (e) { return html("Microsoft 365 connection failed", e instanceof Error ? e.message : String(e), false); }
 }
 
-async function ownConnection(userId: string) { const rows = await db(`microsoft365_connections?owner_user_id=eq.${userId}&provider=eq.microsoft365&select=*`); return rows[0] || null; }
 async function connectionStatus(userId: string) { const row = await ownConnection(userId); if (!row) return { connected: false }; const { id, owner_user_id, ...safe } = row; return { connected: row.status === "active", connection: safe }; }
-
-async function accessToken(userId: string) {
-  const connection = await ownConnection(userId); if (!connection || connection.status !== "active") throw new Error("Microsoft 365 calendar is not connected");
-  const secrets = await db(`microsoft365_connection_secrets?connection_id=eq.${connection.id}&owner_user_id=eq.${userId}&select=*`); if (!secrets.length) throw new Error("Microsoft 365 connection credentials are missing");
-  try {
-    const refresh = await decryptToken(secrets[0].encrypted_refresh_token, secrets[0].encryption_iv);
-    const tokens = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh, scope: scopesFor(GRAPH_SCOPES, connection) });
-    const encrypted = await encryptToken(tokens.refresh_token || refresh);
-    await db(`microsoft365_connection_secrets?connection_id=eq.${connection.id}&owner_user_id=eq.${userId}`, { method: "PATCH", body: JSON.stringify(encrypted) });
-    await db(`microsoft365_connections?id=eq.${connection.id}&owner_user_id=eq.${userId}`, { method: "PATCH", body: JSON.stringify({ last_refreshed_at: new Date().toISOString(), granted_scopes: String(tokens.scope || "").split(" ").filter(Boolean) }) });
-    return tokens.access_token as string;
-  } catch (e) {
-    await db(`microsoft365_connections?id=eq.${connection.id}&owner_user_id=eq.${userId}`, { method: "PATCH", body: JSON.stringify({ status: "reauthorization_required" }) });
-    throw e;
-  }
-}
 
 async function listEvents(args: any, userId: string) {
   const start = timestamp(args.start_at, "start_at"); const end = timestamp(args.end_at, "end_at");

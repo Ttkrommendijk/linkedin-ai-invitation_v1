@@ -22,6 +22,7 @@
     const allowed = new Set([
       "name",
       "company",
+      "company_city",
       "headline",
       "status",
       "most_relevant_date",
@@ -63,6 +64,7 @@
   async function supabaseListInvitationsOverview({
     page,
     pageSize,
+    includeEmail = false,
     sortField,
     sortDir,
     filters,
@@ -79,12 +81,12 @@
     const params = new URLSearchParams();
     params.set(
       "select",
-      "url,name,company,headline,most_relevant_date,archived,campaigns,status,accepted,next_reminder_id,next_reminder_title,next_reminder_at,active_reminder_count",
+      "person_id,url,name,company,company_city,headline,most_relevant_date,archived,campaigns,status,accepted,next_reminder_id,next_reminder_title,next_reminder_at,active_reminder_count,phone"+(includeEmail ? ",email" : ""),
     );
     params.set("limit", String(safePageSize));
     params.set("offset", String(offset));
     // Equal dates/names need a unique tie-breaker across separate page requests.
-    params.set("order", `${safeSortField}.${safeSortDir},url.asc`);
+    params.set("order", `${safeSortField}.${safeSortDir},url.asc,person_id.asc`);
 
     if (filters?.campaign) {
       const campaignName = String(filters.campaign).trim().replace(/\*/g, "");
@@ -104,12 +106,21 @@
     if (filters?.accepted === "true" || filters?.accepted === "false") {
       params.set("accepted", `eq.${filters.accepted}`);
     }
+    const companyCity = String(filters?.company_city || "").trim().replace(/\*/g, "");
+    if (companyCity) params.set("company_city", `ilike.*${companyCity}*`);
     if (search && String(search).trim()) {
       const q = String(search).trim().replace(/\*/g, "");
       params.set("or", `(name.ilike.*${q}*,company.ilike.*${q}*)`);
     }
 
-    const url = `${supabaseUrl}/rest/v1/vw_linkedin_invitations_reminder_overview?${params.toString()}`;
+    if (filters?.noCampaign) {
+      const emptyCampaign = 'or(campaigns.is.null,campaigns.eq."")';
+      const searchTerms = params.get("or");
+      params.delete("or");
+      params.set("and", "(" + [emptyCampaign,searchTerms && "or"+searchTerms].filter(Boolean).join(",") + ")");
+    }
+
+    const url = `${supabaseUrl}/rest/v1/vw_linkedin_persons_city_overview?${params.toString()}`;
     const res = await fetchWithTimeout(
       url,
       {
@@ -136,7 +147,7 @@
     const total =
       totalMatch && totalMatch[1] !== "*" ? Number(totalMatch[1]) : null;
 
-    return { rows: Array.isArray(rows) ? rows : [], total };
+    return {rows:Array.isArray(rows) ? rows : [], total};
   }
 
   globalObj.LEFSupabaseOverview = Object.freeze({

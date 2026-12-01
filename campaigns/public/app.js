@@ -1,0 +1,469 @@
+const el = (id) => document.getElementById(id);
+const messageView = el("message-view");
+let messagePageY = 0;
+function openMessageView() {
+  messagePageY = window.scrollY;
+  document.body.style.setProperty("--message-page-top", -messagePageY + "px");
+  messageView.showModal();
+}
+messageView.addEventListener("close", () => {
+  document.body.style.removeProperty("--message-page-top");
+  window.scrollTo(0, messagePageY);
+});
+let token = "",
+  state;
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function selectTab(selected) {
+  for (const tab of tabs) {
+    const active = tab === selected;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    el(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+for (const [index, tab] of tabs.entries()) {
+  tab.onclick = () => selectTab(tab);
+  tab.onkeydown = (event) => {
+    const target = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[target]);
+    tabs[target].focus();
+  };
+}
+async function api(name, data = {}) {
+  const r = await fetch("/api/" + name, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + token,
+    },
+    body: JSON.stringify(data),
+  });
+  const value = await r.json();
+  if (!r.ok) throw Error(value.error);
+  return value;
+}
+function run(fn) {
+  return async (e) => {
+    e?.preventDefault();
+    el("status").textContent = "";
+    try {
+      await fn();
+    } catch (err) {
+      el("status").textContent = err.message;
+    }
+  };
+}
+function node(tag, text = "") {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  return n;
+}
+function button(text, fn) {
+  const n = node("button", text);
+  n.type = "button";
+  n.onclick = run(fn);
+  return n;
+}
+async function refresh(preferred) {
+  const selected = preferred ?? el("campaign").value;
+  state = await api("status");
+  el("mode").textContent = state.live
+    ? "Live delivery enabled"
+    : "Preview only";
+  el("campaign").replaceChildren(
+    ...state.campaigns.map((c) => new Option(c.campaign_name, c.campaign_id)), new Option("+ Criar campanha",""),
+  );
+  if (state.campaigns.some((c) => c.campaign_id === selected))
+    el("campaign").value = selected;
+  el("audience-tag").replaceChildren(new Option("Todas",""), ...state.tags.map(t=>new Option(t.campaign_name,t.campaign_id)));
+  renderPacing();
+  render();
+}
+const campaign = () =>
+  state.campaigns.find((c) => c.campaign_id === el("campaign").value);
+function render() {
+  const c = campaign() || {};
+  el("campaign-name").value = c.campaign_name || "";
+  el("matches").replaceChildren();
+  el("persons-tab").disabled = !c.id;
+  if (!c.id) selectTab(el("settings-tab"));
+  el("audience").replaceChildren();
+  el("email-brand").value = c.email_brand || "";
+  el("brief").value = c.brief || "";
+  const total = c.max_attempts ?? 3;
+  el("email-max").value = c.email_max ?? Math.ceil(total / 2);
+  el("whatsapp-max").value = c.whatsapp_max ?? Math.floor(total / 2);
+  el("legacy-max").hidden = c.max_attempts == null;
+  el("legacy-max").textContent = "Current combined limit: " + total + " per person. Save the brief to apply the separate limits above.";
+  el("days").value = c.min_days || 3;
+  el("active").hidden = !c.id;
+  el("active").textContent = c.active
+    ? "Pause campaign"
+    : state.live
+      ? "Authorize campaign sends and activate"
+      : "Activate preview";
+  renderAudience(c);
+}
+function hasDraft(m) {
+  return m.delivery === "queued" && m.state === "active" && !m.exclusion;
+}
+function personStatus(m) {
+  if (m.delivery === "uncertain") return "Conferir se houve envio";
+  if (m.delivery === "dispatching") return "Envio em andamento";
+  if (m.exclusion) return "Contato automático bloqueado";
+  if (m.state === "review") return "Envios pausados · decisão manual pendente";
+  if (m.state === "stopped") return "Contato encerrado nesta campanha";
+  if (hasDraft(m)) return m.channel === "email" ? "Rascunho de e-mail" : "Rascunho de WhatsApp";
+  if (m.reason || m.sent_count) return "Aguardando reavaliação";
+  if (m.delivery === "cancelled") return "Aguardando nova decisão";
+  return "Aguardando primeira análise";
+}
+function sortAudience(members, order) {
+  const names = new Intl.Collator("pt-BR", { sensitivity: "base" });
+  function sortKey(m) {
+    if (order === "next") {
+      return hasDraft(m) ? Date.parse(m.scheduled) : Infinity;
+    }
+    if (order === "last") {
+      const sends = [...m.timeline, ...(m.test_sends || [])]
+        .filter(item => item.state === "sent" || item.state === "test_sent");
+      return sends.reduce((latest, item) => Math.min(latest, -Date.parse(item.at)), Infinity);
+    }
+    if (order === "name") return 0;
+    return hasDraft(m) ? 0 : m.delivery === "uncertain" || m.state === "review" ? 1 : m.reason ? 2 : 3;
+  }
+  const keys = new Map(members.map(m => [m, sortKey(m)]));
+  return members.sort((a,b) => keys.get(a) - keys.get(b) || names.compare(a.full_name || "", b.full_name || ""));
+}
+function renderAudience(c) {
+  const audience = el("audience");
+  audience.replaceChildren();
+  const members = state.members.filter(m => m.journey === c.id);
+  el("people-total").textContent = members.length + (members.length === 1 ? " pessoa" : " pessoas");
+  const summary = el("people-summary");
+  summary.replaceChildren();
+  if (!members.length) {
+    audience.append(node("p", "Nenhuma pessoa nesta campanha."));
+    return;
+  }
+  const preview = !state.live || !c.authorized_at;
+  const drafts = members.filter(hasDraft).length;
+  const activeMembers = members.filter(m => m.state === "active" && !m.exclusion);
+  const active = activeMembers.length;
+  const sent = members.reduce((total,m) => total + m.sent_count, 0);
+  summary.append(node("div", active + " ativas · " + (members.length-active) + " inativas"),
+    node("div", (drafts ? "1 mensagem preparada" : "Nenhuma mensagem preparada") + " · " + sent + " envios"));
+  if (preview) summary.append(node("small", "Prévia · envio automático desativado"));
+  const candidates = state.shortlist.filter(candidate => candidate.journey===c.id);
+  if (candidates.length) {
+    const list = node("details");
+    list.append(node("summary","Próximos candidatos"));
+    const entries = node("ul");
+    for (const candidate of candidates) entries.append(node("li",candidate.name+" · "+
+      (candidate.followup ? "Acompanhamento pendente" : "Primeiro contato")));
+    list.append(entries);
+    summary.append(list);
+  }
+  const visible = el("active-only").checked ? activeMembers : members;
+  if (!visible.length) audience.append(node("p", "Nenhum contato ativo nesta campanha."));
+  sortAudience(visible, el("audience-order").value);
+  for (const m of visible) {
+    const a = node("article");
+    a.className = "person-card";
+    const heading = node("div");
+    heading.className = "card-heading";
+    const enabled = !m.exclusion;
+    const toggle = button("", async () => {
+      toggle.disabled = true;
+      try {
+        await api("outreach", { person: m.person, enabled: !enabled });
+        await refresh();
+      } finally {
+        toggle.disabled = m.outreach_locked;
+      }
+    });
+    toggle.className = "outreach-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(enabled));
+    toggle.setAttribute("aria-label", "Contato automático de " + m.full_name);
+    toggle.disabled = m.outreach_locked;
+    toggle.title = m.outreach_locked ? "Bloqueio protegido: " + m.exclusion : enabled ? "Bloquear contato automático" : "Habilitar contato automático";
+    const nameHeading = node("h3");
+    const crmLink = node("a", m.full_name || "Abrir no CRM");
+    crmLink.href = "https://crm.lef.tec.br/#persons?" + new URLSearchParams({id:m.person});
+    crmLink.target = "_blank";
+    crmLink.rel = "noopener noreferrer";
+    crmLink.title = "Abrir contato no CRM";
+    nameHeading.append(crmLink);
+    const remove = button("", async () => {
+      await api("withdraw", { journey: c.id, person: m.person });
+      await refresh();
+    });
+    remove.className = "remove-person";
+    remove.title = "Remover da campanha";
+    remove.setAttribute("aria-label", "Remover " + m.full_name + " da campanha");
+    remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
+    const actions = node("div");
+    actions.className = "person-actions";
+    actions.append(toggle, remove);
+    heading.append(nameHeading, actions);
+    if (m.company) {
+      const company = node("p", m.company);
+      company.className = "card-company";
+      heading.append(company);
+    }
+    a.append(heading);
+    const timeline = node("ol");
+    timeline.className = "timeline";
+    const date = value => new Date(value).toLocaleString("pt-BR", {timeZone: state.pacing.zone, dateStyle:"short", timeStyle:"short"});
+    const reply = m.state === "review" && /^(?:Next step: ([\s\S]*?)\n)?Reply via (whatsapp|email): ([\s\S]*)$/.exec(m.reason || "");
+    const replyChannel = reply && (reply[2] === "email" ? "e-mail" : "WhatsApp");
+    const badge = (text, kind) => {
+      const label = node("small", text);
+      label.className = "contact-indicator " + kind;
+      a.append(label);
+    };
+    if (m.exclusion) badge("Bloqueado · " + m.exclusion, "blocked");
+    else if (m.whatsapp_opt_out) badge("WhatsApp bloqueado", "blocked");
+    else if (m.email_blocked) badge("E-mail bloqueado", "blocked");
+    if (m.replies) {
+      for (const [channel, at] of Object.entries(m.replies)) {
+        if (reply && channel === reply[2]) continue;
+        badge("Resposta por " +
+          (channel === "email" ? "e-mail" : "WhatsApp") + " · " + date(at),
+          "history");
+      }
+    }
+    const labels = {sent: "Enviado", test_sent: "Teste enviado", received: "Resposta recebida", queued: preview ? "Prévia" : "Planejado", dispatching: "Em envio", uncertain: "A conferir"};
+    const messages = [...m.timeline, ...(m.test_sends || []), ...(m.received_messages || [])];
+    messages.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+    for (const item of messages) {
+      const event = node("li");
+      const channel = item.channel === "email" ? "E-mail" : "WhatsApp";
+      const meta = channel + " · " + (labels[item.state] || item.state) + " · " + date(item.at);
+      const history = item.email_events || [];
+      const eventLabel = ({type,detail}) => {
+        if (type === "email.bounced") return ({
+          permanent:"Hard bounce · devolução permanente", transient:"Soft bounce · devolução temporária",
+        })[detail?.type?.toLowerCase()] || "Devolução sem classificação";
+        return ({"email.sent":"Envio aceito","email.delivered":"Entregue ao servidor",
+          "email.delivery_delayed":"Entrega atrasada","email.scheduled":"Agendado pelo provedor",
+          "email.complained":"Denúncia de spam","email.failed":"Falha no envio","email.suppressed":"Envio suprimido",
+          "email.clicked":"Clique","email.opened":"Abertura","email.unsubscribed":"Descadastro confirmado"})[type] || type;
+      };
+      const open = button("", () => {
+        el("message-title").textContent = item.subject || channel;
+        el("message-meta").textContent = m.full_name + " · " + meta;
+        const parts = item.channel === "email" && !["test_sent","received"].includes(item.state)
+          ? item.body.split(/\*\*([^*\r\n]+)\*\*/g) : [item.body];
+        el("message-body").replaceChildren(...parts.map((part,i) => i % 2 ? node("strong",part) : part));
+        if (history.length) {
+          const list=node("ol");
+          for (const entry of history) {
+            const d=entry.detail || {};
+            list.append(node("li",[date(entry.at),eventLabel(entry),d.subtype,d.reason,d.link].filter(Boolean).join(" · ")));
+          }
+          el("message-body").append(node("h3","Histórico do e-mail"),list);
+        }
+        openMessageView();
+      });
+      open.className = "timeline-message " + item.state;
+      open.setAttribute("aria-label", "Abrir " + meta);
+      open.title = meta;
+      open.innerHTML = item.channel === "email"
+        ? '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>'
+        : '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a9 9 0 0 1-13.2 8L3 21l1.4-4.6A9 9 0 1 1 21 11.5Z"/><path d="M8 7c-2 2 3 9 7 9l1.3-2-2.6-1.3-1 1c-1.4-.7-2.6-1.9-3.2-3.2l1-1L9 7Z"/></svg>';
+      open.append(node("span", labels[item.state]), node("time", date(item.at)));
+      const outcome=history.filter(e=>!["email.clicked","email.opened","email.sent"].includes(e.type)).at(-1);
+      if (outcome) open.append(node("small",eventLabel(outcome)));
+      if (item.channel === "email" && (item.state === "sent" || item.state === "test_sent")) {
+        let accessible = meta;
+        for (const [count, at, singular, plural, last] of [
+          [item.open_count, item.last_opened_at, "abertura", "aberturas", "Última abertura"],
+          [item.click_count, item.last_clicked_at, "clique", "cliques", "Último clique"],
+        ]) {
+          const total = count + " " + (count === 1 ? singular : plural);
+          open.append(node("small", total));
+          accessible += " · " + total;
+          if (at) {
+            const latest = last + " · " + date(at);
+            open.append(node("small", latest));
+            accessible += " · " + latest;
+          }
+        }
+        open.setAttribute("aria-label", "Abrir " + accessible);
+      }
+      event.append(open);
+      timeline.append(event);
+    }
+    if (timeline.childElementCount) a.append(timeline);
+    if (reply) {
+      const at = m.replies?.[reply[2]];
+      badge("Respondeu por " + replyChannel + (at ? " · " + date(at) : ""), m.exclusion ? "history" : "responded");
+    } else if (!timeline.childElementCount || m.state !== "active") {
+      const reconsider = m.state==="active" && !m.exclusion && !hasDraft(m) && Date.parse(m.due)>Date.now();
+      a.append(node("small", reconsider ? "Reavaliar em "+date(m.due) : personStatus(m)));
+      if (!m.exclusion && m.reason && m.reason !== "Last message sent") a.append(node("p", m.reason));
+    }
+    const details = a;
+    if (m.state === "review" && !reply && !m.exclusion) {
+      details.append(button("Retomar contato automático", async () => {
+        await api("member", { journey: c.id, person: m.person });
+        await refresh();
+      }));
+    }
+
+    if (m.delivery === "uncertain")
+      for (const sent of [true, false]) {
+        details.append(
+          button(
+            sent
+              ? "Confirm sent from evidence"
+              : "Confirm unsent from evidence",
+            async () => {
+              const evidence = prompt("Describe how you verified the outcome.");
+              if (!evidence) return;
+              const provider = sent ? prompt("Provider message ID") : null;
+              if (sent && !provider) return;
+              await api("reconcile", {
+                journey: c.id,
+                touch: m.touch_id,
+                sent,
+                provider,
+                evidence,
+              });
+              await refresh();
+            },
+          ),
+        );
+      }
+    el("audience").append(a);
+  }
+}
+el("audience-order").onchange = el("active-only").onchange = () => {
+  const selected = campaign();
+  if (selected) renderAudience(selected);
+};
+el("refresh-audience").onclick = run(async () => {
+  const latest = await api("status");
+  state.members = latest.members;
+  state.shortlist = latest.shortlist;
+  const selected = latest.campaigns.find(c => c.campaign_id === el("campaign").value);
+  if (selected) renderAudience(selected);
+});
+async function block(person) {
+  const reason = prompt(
+    "Why should LEF exclude this person across campaigns?",
+    "Personal relationship",
+  );
+  if (!reason) return;
+  await api("exclude", { person, reason });
+  el("people").replaceChildren();
+  await refresh();
+}
+el("login").onsubmit = run(async () => {
+  const form = el("login");
+  token = (await api("login", Object.fromEntries(new FormData(form)))).token;
+  form.reset();
+  await refresh();
+  form.hidden = true;
+  el("panel").hidden = false;
+  el("logout").hidden = false;
+});
+el("logout").onclick = () => location.reload();
+el("campaign").onchange = render;
+el("setup").onsubmit = run(async () => {
+  const saved = await api("configure", {
+    name: el("campaign-name").value,
+    campaign: el("campaign").value,
+    emailBrand: el("email-brand").value,
+    brief: el("brief").value,
+    emailMax: Number(el("email-max").value),
+    whatsappMax: Number(el("whatsapp-max").value),
+    days: Number(el("days").value),
+  });
+  await refresh(saved.id);
+});
+el("active").onclick = run(async () => {
+  const c = campaign();
+  if (
+    !c.active &&
+    state.live &&
+    !confirm(
+      "Authorize unattended delivery to eligible campaign members under these settings?",
+    )
+  )
+    return;
+  await api("active", { journey: c.id, active: !c.active });
+  await refresh();
+});
+el("searchForm").onsubmit = run(async () => {
+  const people = await api("people", { search: el("search").value });
+  el("people").replaceChildren(
+    ...people.map((p) => {
+      const a = node("article", p.full_name + " ");
+      a.append(
+        p.reason
+          ? node("span", p.reason)
+          : button("Bloquear contato automático", () => block(p.id)),
+      );
+      return a;
+    }),
+  );
+});
+
+function renderPacing() {
+  const fields = el("pacing").elements;
+  const p = state.pacing;
+  fields.EMAIL_LIMIT.value = p.email;
+  fields.WHATSAPP_LIMIT.value = p.whatsapp;
+  fields.DAILY_LIMIT.value = p.daily;
+  fields.EMAIL_HOURLY_LIMIT.value = p.hourly.email;
+  fields.WHATSAPP_HOURLY_LIMIT.value = p.hourly.whatsapp;
+  fields.START_HOUR.value = p.start;
+  fields.END_HOUR.value = p.end;
+  for (const input of fields.SEND_DAYS) input.checked = p.days.includes(input.value);
+  fields.MIN_GAP_MINUTES.value = p.gap;
+  el("timezone").textContent = "Working timezone " + p.zone;
+}
+el("pacing").onsubmit = run(async () => {
+  const fields = Object.fromEntries(
+    [...new FormData(el("pacing"))].map(([k, v]) => [k, Number(v)]),
+  );
+  fields.SEND_DAYS = new FormData(el("pacing")).getAll("SEND_DAYS");
+  if (!fields.SEND_DAYS.length) throw Error("Select at least one sending day.");
+  const result = await api("pacing", fields);
+  const latest = await api("status");
+  state.members = latest.members;
+  state.shortlist = latest.shortlist;
+  state.pacing = latest.pacing;
+  if (campaign()) renderAudience(campaign());
+  el("status").textContent = "Sending settings saved. Queued times recalculated: " + result.recalculated + ".";
+});
+
+el("enrollment").oninput = () => el("matches").replaceChildren();
+el("enrollment").onsubmit = run(async () => {
+  const journey = campaign()?.id;
+  if (!journey) return;
+  const filter = () => Object.fromEntries(new FormData(el("enrollment")));
+  const selected = filter();
+  const {matches,snapshot} = await api("audience",{journey,...selected});
+  if (journey !== campaign()?.id || JSON.stringify(selected) !== JSON.stringify(filter())) return;
+  const box = el("matches");
+  const labels = {available:"disponíveis",enrolled:"já na campanha",blocked:"bloqueados",unavailable:"sem canal"};
+  const counts = Object.keys(labels).map(key => matches.filter(p=>p.status===key).length+" "+labels[key]);
+  box.replaceChildren(node("p",matches.length+" encontrados · "+counts.join(" · ")));
+  const add = async person => {
+    const result = await api("enroll",{journey,...selected,snapshot,person});
+    await refresh(journey);
+    el("status").textContent = result.added+" adicionados · "+result.skipped+" ignorados";
+  };
+  if (matches.some(p=>p.status==="available")) box.append(button("Adicionar todos os disponíveis",()=>add(null)));
+  for (const p of matches) {
+    const row = node("p",[p.full_name,p.company].filter(Boolean).join(" · ")+" ");
+    row.append(p.status==="available" ? button("Adicionar",()=>add(p.id)) : node("small",labels[p.status]));
+    box.append(row);
+  }
+});

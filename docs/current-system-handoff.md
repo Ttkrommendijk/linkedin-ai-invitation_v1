@@ -403,3 +403,147 @@ handoff:
   highest_security_risks: ["unverified RLS and cross-user isolation", "direct untrusted-client database access", "OpenAI key in browser storage/direct calls", "sensitive CRM and WhatsApp context handling"]
   unresolved_questions: ["complete live catalog and policies", "view security mode", "functions/triggers/platform jobs/storage", "external hosting", "release process", "duplicate runtime artifacts"]
 ```
+
+
+## 2026-09-23: executable LinkedIn first-message node
+
+The executable now selects between invitation and personalized first-message
+nodes. See [message-node guide](linkedin-message-node.md) and Personal assistant
+ADR 0026. Messages reuse existing prompts, strategy, AI routing and CRM message
+operations; separate local drafts/checkpoints share invitation scheduling and
+warning holds. Exact drafts require explicit batch approval. Existing conversations
+are skipped; uncertain attempts are never automatically retried. The installed
+build passed isolated browser and offline chat tests. Live LinkedIn message
+layout, delivery and CRM synchronization remain unverified; no live messages sent.
+
+## Read-only campaign members MCP action (2026-10-02)
+
+The CRM MCP source now advertises and dispatches `list_campaign_members`. Provide
+exactly one `campaign_id` (UUID) or exact `campaign_name`. Duplicate names return
+`ambiguous`, matching campaign IDs and a selection instruction. Page size defaults
+to 50 (maximum 100); pass `next_after` as `after` until an empty page returns null.
+Short pages alone do not prove completion.
+
+The result includes campaign ID/name/archive flag and members with person ID/name,
+linked company ID/name (registered company text as fallback), email, role from
+`headline`, LinkedIn URL, membership keys from `person_campaign`, CRM contact status,
+acceptance and archive flags. `status_source` is `linkedin_invitations.status`: no
+separate campaign-member lifecycle status is invented. Null fields are retained.
+Members are filtered by the authenticated user's `uuid` and are active by default;
+`include_archived: true` includes archived contacts. Campaign catalog remains the
+existing shared CRM catalog, and company lookups use only IDs from owned members.
+
+This tool performs GET requests only. It does not mutate CRM, send invitations or
+messages, infer permission to contact, or require new tables/policies. Existing
+email tools and browser contracts are unchanged. The unified gateway discovers
+the additive CRM catalog automatically after backend deployment/catalog refresh.
+
+Verification: 28 Node tests (seven new campaign tests plus existing CRM/email
+regressions), Deno type checking and unified catalog validation (131 tools,
+16 CRM tools, no collisions) pass. Tests cover ID/name lookup, literal
+name punctuation, duplicate names, empty/missing campaigns, linked/registered
+companies, owner/archive filtering, short-page traversal, invalid inputs, failed
+reads and non-advancing cursors. After the user refreshed Supabase CLI login on
+2026-10-02, deployment access was restored. The downloaded version 17 source
+matched the local source except for this additive action; the email dependency
+matched exactly. `lef-crm-mcp` was deployed successfully, and remote source
+retrieval confirms the action is present. Live SQL inspection confirms all fields
+used by the action exist with the expected types. No database data or policies
+were changed. An authenticated end-to-end invocation of this new action remains
+unverified in this session because the connected plugin tool catalog has not yet
+refreshed; refresh/reconnect the plugin to discover the action.
+
+
+### Campaign name lookup correction (2026-10-02)
+
+The first deployment incorrectly wrapped standalone PostgREST `eq` name values
+in double quotes. Those quotes were interpreted as part of the value, so even
+`TOPdesk client` returned campaign not found. Removed the synthetic quotes and
+kept URL encoding of the entire literal value. Exact case-sensitive matching
+and duplicate-name handling remain unchanged. The original mock asserted the
+incorrect query construction; the corrected regression asserts the literal
+PostgREST value, including punctuation and query-parameter injection characters.
+All 29 CRM/email tests, Deno checking and the unified catalog check pass. The
+correction was deployed and retrieved remote source confirms the corrected
+filter. Live SQL confirms `TOPdesk client` has 280 membership records and 279
+active person records before the existing authenticated owner filter. A live
+end-to-end plugin invocation still requires retrying from the connected client.
+
+
+## Lusha two-step contact enrichment (2026-10-05)
+
+The browser popup and embedded CRM in LEF.exe add a separate Lusha button for
+registered person details. Web CRM Configuration saves one owner-managed key on Hostinger in a private file outside the document root. Both clients use the CRM PHP proxy for Lusha calls. An existing extension key or web session key migrates on first authenticated Lusha use if no hosted key exists. Subsequent key changes use web CRM Configuration.
+
+Step 1 reads the selected, authenticated owned CRM contact through the existing
+get_contact_context MCP action, then calls POST /v3/contacts/search. LinkedIn URL
+is preferred, followed by existing email, then full name plus company. LinkedIn
+search links are not accepted as profile identifiers. The dialog displays the CRM
+person and provider match, field availability, search usage and per-field reveal
+costs where supplied. Search itself can consume credits. A failed/no match does
+not write CRM. V3 API access depends on the Lusha account; no fallback silently
+reveals data through v2.
+
+Step 2 requires confirming the matched person and choosing email, telephone or
+both. POST /v3/contacts/enrich receives exactly the missing selected fields with
+waterfallEnabled:false. Existing values are preserved, work email is preferred
+when several are returned, and mobile is preferred among returned phones. The
+existing update_contact MCP action owns writes and checks authenticated contact
+ownership. No schema, RLS, campaign/status or AI-enrichment contracts change.
+
+Worker-safe chrome.storage.session previews bind a random token to the CRM ID,
+owner, hosted key revision, person identity, provider ID and a 30-minute expiry. Revealed data
+is cached for CRM recovery without another provider call. In-flight/uncertain
+reveals are not automatically repeated; overlapping clicks are blocked. Selection
+or account changes invalidate the operation. Concurrent CRM edits are re-read
+before applying changes; the existing CRM API remains read-then-update rather
+than a transactional compare-and-set, so cross-client concurrent writes are not
+fully excluded. Session state is lost on browser shutdown.
+
+Verification: 12 provider/CRM fixture tests cover selection, preservation,
+identity/ownership, unlinked/no matches, unsupported credentials/plans, uncertainty
+and CRM retry without another reveal. Isolated headless Chromium tests exercise
+settings persistence (local only), the real worker routes, preview confirmation,
+email-only reveal/write and cancellation on person change. No real Lusha key was
+used, no live Lusha credits consumed and no production CRM records changed by
+these tests. Lusha API access and live provider result shapes still need a user's
+first test with their saved key. The external extension assets are installed in
+LEF.exe; restart LEF or reload the unpacked browser extension to load the changes.
+
+Installed LEF.exe startup smoke check on 2026-10-05 also passes: extension worker,
+embedded CRM and native popup/side panel load with no page errors. This checks
+startup only; authenticated Lusha and CRM enrichment remain unverified live.
+
+
+### Persons list contact actions ? 2026-10-08
+
+The Persons list uses a blue LinkedIn icon for the existing profile action and shows a green WhatsApp icon when the saved CRM phone passes the same normalization as the Detail contact action. WhatsApp reuses the existing manual web chat opener; no message is sent. The reminder overview view lacks a phone column, so the background reads only current-page LinkedIn URLs from `linkedin_invitations`, with the authenticated owner UUID and existing RLS, in batches of 25. Pagination and view/schema contracts remain unchanged. Conflicting phone records for one URL suppress the WhatsApp action.
+
+Verified: CRM contract test (page-specific owner-scoped phone reads and unchanged pagination), JavaScript syntax, and isolated headless extension UI with known/empty/placeholder phone values and the normalized WhatsApp destination. Screenshot: `build/person-actions-verification/persons.png`. Updated assets copied and hash-verified in `build/lef-extension` and `dist/LEF/_internal/extension`; restart LEF.exe or reload the standalone extension.
+
+Persons actions layout follow-up: minimum Persons Actions column width is now 104px, including previously saved 72px preferences, to fit all three 24px icons, gaps and cell padding. Buttons do not shrink and the Actions cell clips overflow during initial layout. Verified in isolated Chromium at 400/650/1000px with an old saved width: all icons stay inside their cell without overlapping the name. Updated the two packaged extension asset copies.
+
+Persons Add note action: a row button loads that person from CRM, opens Detail/Notes and focuses the existing new-note editor. Missing CRM person ID stops this shortcut. Existing Notes controller owns creation and the existing Save route; clicking the shortcut does not write a note. Actions minimum width is 134px for four icons including WhatsApp, clamping older saved widths. Verified with an isolated headless extension and mocked CRM: editor and Save payload use the selected person/company IDs, no create occurs before Save, and four buttons fit without name overlap at 400px. Updated both packaged extension asset copies.
+
+
+### Persons company city - 2026-10-08
+
+Persons now show Company city beside Company, with case-insensitive partial-text filtering, sorting and saved filter/sort settings. City is read only from the linked CRM company; missing links or missing cities stay blank, and conflicting company links for one owner/URL stay blank. Filtering/counting happens before pagination. Column preference keys remain stable for existing columns.
+
+Applied additive migration `20261008170000_add_persons_company_city_overview.sql`: authenticated SELECT-only `vw_linkedin_persons_city_overview`, security invoker and explicit owner restriction, wrapping the existing reminder overview without changing its rows or contracts. No table data, policies or existing views were modified. Background list uses this new read projection; the existing page phone lookup is preserved. This is an incremental CRM read projection, with no domain ownership/client architecture changes.
+
+Live verification under authenticated role: 1,636 owner rows in both old/new overview, 1,191 rows with city, 445 blank, zero wrong-owner or mismatched-city rows, anonymous SELECT denied. CRM contract fixtures check city requests, counts and pagination; `scripts/test-person-city-gui.py` checks displayed/blank city, page reset, combined status filter, sorting and saved filter restoration in isolated Chromium. Contacts is intentionally disabled in the small popup; both HTML templates were updated. Seven assets installed and hash-verified in both executable extension directories. Restart LEF.exe or reload the extension.
+
+
+### Generated message handoff and confirmed communication notes - 2026-10-08
+
+After successful free-prompt generation for a registered CRM person, WhatsApp and email buttons appear beside Generate only for saved usable destinations. Existing manual contact openers now accept an optional message: WhatsApp Web receives encoded phone/text and the email client receives a mailto body with line breaks. The app does not send either message. A dialog names the original recipient, shows the message and asks whether it was sent; Not sent/Escape does not write, and OK, sent creates a WhatsApp/email note through the existing Notes controller and DB_CREATE_NOTE route. The note records original person/company IDs, destination, full generated text, channel and confirmation timestamp; it does not change LinkedIn campaign/lifecycle status.
+
+Message handoff is bound to the generation recipient and preview. Clearing/regenerating hides old actions; selection changes during generation cannot expose the old message for a different person. An already-open confirmation keeps its original recipient even if selection changes. Confirmed notes disable that channel for the generated message, and duplicate clicks/ambiguous note-save failures cannot automatically retry a POST. A failed save leaves a visible dialog message directing the user to inspect Notes. No schema/domain ownership changes.
+
+Verified JavaScript syntax and `scripts/test-free-prompt-delivery-gui.py` in isolated headless Chromium with mocked LLM, app opening and CRM: actual Generate flow, both/one/no destinations, URL/body encoding and paragraphs, cancellation, original-recipient note payload, duplicate suppression, visible errors, and changed selection during an in-flight generation. No real messages or production notes were sent/created by tests. CRM list contract regression passes. Seven packaged assets copied and hash-verified; restart LEF.exe or reload the sidepanel extension. Native email-client and live WhatsApp prefill remain for the user to test in their own session.
+
+
+### LinkedIn company top-card heading - 2026-10-13
+
+Company extraction now prefers h1/h2 inside the pages.topCard container (id or componentkey), preserving legacy h1 fallback. This supports the new LinkedIn company layout shown for Brinks without selecting unrelated h2 headings from advertisements or affiliated companies. Existing extraction/retry tests and five isolated Chromium DOM fixtures pass. Source and both packaged extension asset copies updated and hash-verified. Reload the browser extension and then reload the LinkedIn page; restart LEF.exe when using the executable. Authenticated live-page verification remains with the user.

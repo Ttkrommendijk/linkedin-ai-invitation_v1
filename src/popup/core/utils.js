@@ -112,6 +112,7 @@
   function isSidePanelContext() {
     try {
       return (
+        globalObj.document?.documentElement?.dataset?.screen === "persons-list" ||
         globalObj.location.pathname.includes("sidepanel.html") ||
         globalObj.top.location.pathname.includes("sidepanel.html") ||
         globalObj.top.location.pathname === "/src/launcher/launcher.html"

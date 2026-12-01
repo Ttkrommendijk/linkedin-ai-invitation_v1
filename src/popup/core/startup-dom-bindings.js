@@ -438,6 +438,7 @@ let overviewTotal = null;
 let overviewSortField = "most_relevant_date";
 let overviewSortDir = "desc";
 let overviewFilters = {
+  company_city: "",
   campaign: "",
   archived: "",
   status: "",
@@ -467,6 +468,7 @@ const personGridState = {
   sortField: "most_relevant_date",
   sortDir: "desc",
   filters: {
+    company_city: "",
     campaign: "",
     archived: "",
     status: "",

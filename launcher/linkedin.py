@@ -137,12 +137,15 @@ class LinkedIn:
             return 'ready'
         return 'loading'
 
-    def inspect(self, expected):
+    def inspect(self, expected, allow_message_chat=False):
         if canonical(self.page.url) != expected:
             raise RuntimeError('LinkedIn redirected or profile changed; review required')
         result = self.page.evaluate(INSPECT)
         if result.get('dialog'):
-            raise RuntimeError('An existing LinkedIn dialog is open; review it manually')
+            unrelated = self.page.locator('[role="dialog"]:visible').evaluate_all('''nodes=>nodes.some(e=>
+                !e.matches('.msg-overlay-conversation-bubble,[data-lef-chat-root="active"]') && !e.closest('.msg-overlay-conversation-bubble,[data-lef-chat-root="active"]'))''')
+            if not allow_message_chat or unrelated:
+                raise RuntimeError('An existing LinkedIn dialog is open; review it manually')
         return result
 
     def profile_heading(self):
@@ -168,7 +171,6 @@ class LinkedIn:
 
     def review_step(self, action):
         kind, delta, delay = action
-        self.page.bring_to_front()
         size = self.page.evaluate('() => ({width:innerWidth,height:innerHeight})')
         self.page.mouse.move(size['width'] * random.uniform(.25, .50),
                              size['height'] * random.uniform(.30, .65),
@@ -180,7 +182,6 @@ class LinkedIn:
         return delay
 
     def browse_profile(self):
-        self.page.bring_to_front()
         self.page.mouse.move(450, 350, steps=12)
         for delta in (160, 160, -160, -160):
             self.page.mouse.wheel(0, delta)
@@ -198,7 +199,6 @@ class LinkedIn:
 
     def mouse(self, locator):
         self.relax(self.step_seconds, 'Reading before clicking')
-        self.page.bring_to_front()
         locator.scroll_into_view_if_needed(timeout=3000)
         if not locator.is_enabled():
             raise RuntimeError('LinkedIn action is disabled')

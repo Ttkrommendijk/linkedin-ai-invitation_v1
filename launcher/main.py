@@ -24,14 +24,52 @@ EXTENSION = ROOT / 'extension' if FROZEN else ROOT
 BROWSERS = ROOT / 'browsers' if FROZEN else ROOT / '.launcher-browsers'
 os.environ['PLAYWRIGHT_BROWSERS_PATH'] = str(BROWSERS)
 
+def refresh_extension_worker_cache(profile, extension):
+    """Invalidate cached MV3 scripts on a code update, before Chromium starts.
+
+    Browser cookies and extension chrome.storage remain untouched. Move the
+    service-worker directory to a local backup; do not delete browser data.
+    """
+    fingerprint=hashlib.sha256()
+    for path in sorted((extension/'src').rglob('*.js')):
+        fingerprint.update(str(path.relative_to(extension)).encode());fingerprint.update(path.read_bytes())
+    stamp=profile.parent/'extension-worker-fingerprint.txt'
+    digest=fingerprint.hexdigest()
+    if stamp.exists() and stamp.read_text(encoding='utf-8')==digest:return
+    cache=(profile/'Default'/'Service Worker').resolve()
+    if not cache.is_relative_to(profile.resolve()):raise RuntimeError('Invalid worker cache path')
+    if cache.exists():
+        backup=profile.parent/('worker-cache-backup-'+uuid.uuid4().hex)
+        cache.rename(backup)
+    stamp.write_text(digest,encoding='utf-8')
+
+
+def ensure_crm_worker(context, worker):
+    # A restored MV3 Worker target can exist before its execution context is
+    # usable. Wake/check it through a page message with an explicit deadline.
+    probe=context.new_page()
+    try:
+        extension_id=worker.url.split('/')[2]
+        probe.goto(f'chrome-extension://{extension_id}/manifest.json',timeout=15000)
+        result=probe.evaluate("""async () => await Promise.race([
+            chrome.runtime.sendMessage({type:'LEF_RUNTIME_CONTRACT'}),
+            new Promise((_,reject)=>setTimeout(()=>reject(new Error('LEF extension startup timed out')),10000))
+        ])""")
+        if not result or result.get('crmMessageContract')!=2:
+            raise RuntimeError('LEF extension handler is outdated. Close LEF and reopen; CRM changes are blocked.')
+    finally:
+        probe.close()
+    return worker
+
+
 class ReviewInterrupted(Exception):
     """A user control interrupted a cooperative reading pause."""
 
 
 class Runner:
-    def __init__(self, context, ui, ledger):
+    def __init__(self, context, ui, ledger, scheduler=None):
         self.context, self.ui, self.ledger = context, ui, ledger
-        self.scheduler = Scheduler(ledger)
+        self.scheduler = scheduler or Scheduler(ledger)
         self.wait_until = 0
         self.wait_reason = ''
         self.last_warning_check = 0
@@ -51,8 +89,8 @@ class Runner:
         self.status = 'Choose recipients below, then load and review your queue. Use Settings to sign in to LEF and Show LinkedIn to check your browser login. Dry-run is on.'
 
     def rpc(self, kind, payload=None):
-        if self.dry and kind not in {'DB_GET_INVITATION','DB_GET_COMPANY_BY_ID','DB_GET_COMPANY_BY_LINKEDIN_ID',
-                                    'DB_SEARCH_COMPANIES','DB_LIST_INVITATIONS_OVERVIEW'}:
+        if self.dry and kind not in {'GET_PROFILE_SNAPSHOT','DB_GET_INVITATION','DB_GET_COMPANY_BY_ID','DB_GET_COMPANY_BY_LINKEDIN_ID',
+                                    'DB_SEARCH_COMPANIES','DB_LIST_INVITATIONS_OVERVIEW','GET_PROMPTS'}:
             raise RuntimeError('Dry-run blocked a CRM write')
         response = self.ui.evaluate('''async m => {
           return await Promise.race([chrome.runtime.sendMessage(m),
@@ -172,12 +210,19 @@ class Runner:
         details = self.ledger.meta('recipient_details') or {}
         rows = [{**row, 'name': names.get(row['url'], ''), 'details_loaded':bool(details.get(row['url'])) and not details[row['url']].get('lookup_error'), **details.get(row['url'], {})} for row in self.ledger.rows()]
         self.ui.evaluate('s => window.lefRender(s)', {'status':self.status, 'running':self.running,
+            'node':getattr(self,'node','invitations'),
+            'message_config':self.ledger.meta('message_config') or {},
+            'drafts':self.ledger.meta('message_drafts') or {},
             'approval':self.approval, 'log':self.ledger.events(), 'rows':rows,
             'current':self.current['url'] if self.current else None,
-            'batch_request':{k:v for k,v in self.batch_request.items() if k in ('nonce','urls','expires')} if self.batch_request else None,
+            'batch_request':{k:v for k,v in self.batch_request.items() if k in ('nonce','urls','expires','drafts')} if self.batch_request else None,
             'batch_active':bool(self.approved_batch),
-            'schedule':self.scheduler.state(), 'next_action_at':self.wait_until or None,
+            'schedule':self.scheduler_state(), 'next_action_at':self.wait_until or None,
+            'can_force_start':bool(self.running and self.current and self.wait_until>time.time() and self.ledger.get(self.current['url'])['step']=='schedule_wait' and not self.ledger.get(self.current['url'])['send_attempted']),
             'campaign':(self.ledger.meta('query') or {}).get('filters', {}).get('campaign', '')})
+
+    def scheduler_state(self):
+        return self.scheduler.state()
 
     def linkedin_session(self):
         # Bind approval to this signed-in browser session; never render or log cookies.
@@ -204,6 +249,24 @@ class Runner:
 
     def command(self, cmd):
         action = cmd['action']
+        if action in ('pause','skip','start','save_schedule'):
+            self.scheduler.clear_force()
+        if action == 'force_start':
+            if not self.running or not self.current or self.wait_until <= time.time():
+                raise RuntimeError('Start now is available while waiting on the schedule for a person.')
+            url = self.current['url']
+            if self.ledger.get(url)['step']!='schedule_wait':
+                raise RuntimeError('Only a scheduler wait can be overridden.')
+            if self.ledger.get(url)['send_attempted']:
+                raise RuntimeError('A previously attempted send cannot be forced or retried.')
+            self.owner()
+            if not self.dry:self.check_batch()
+            self.scheduler.force_once()
+            self.wait_until = 0
+            self.stage = 'open'
+            self.ledger.record(url,'schedule_override','working','User selected Start now: bypass schedule for this person only, up to 10 minutes; counters retained')
+            self.status = 'Starting this person now. Normal scheduling resumes afterwards.'
+            return
         if action == 'save_schedule':
             if self.running: raise RuntimeError('Pause before changing the execution schedule.')
             self.scheduler.save(cmd.get('settings', {}))
@@ -341,6 +404,7 @@ class Runner:
         return self.running and not interrupted and not self.dry
 
     def finish(self, outcome, detail=''):
+        self.scheduler.clear_force()
         self.ledger.record(self.current['url'], self.stage, outcome, detail)
         self.status = f"{outcome}: {self.current['url']} {detail}"
         self.current = None
@@ -451,13 +515,15 @@ class Runner:
             raise RuntimeError('CRM returned a different profile')
         return row
 
-    def extract(self, page, kind):
-        result = self.ui.evaluate('''async ({url,type}) => {
+    def extract(self, page, kind, expected_urls=None):
+        result = self.ui.evaluate('''async ({url,type,expected_urls,persistSnapshot}) => {
           const tabs=await chrome.tabs.query({});
           const matches=tabs.filter(t=>t.url===url);
           if(matches.length!==1) throw new Error('No unique LinkedIn tab for extraction');
-          return await chrome.tabs.sendMessage(matches[0].id,{type});
-        }''', {'url':page.url,'type':kind})
+          return await chrome.tabs.sendMessage(matches[0].id,{type,expected_urls,persistSnapshot});
+        }''', {'url':page.url,'type':kind,'expected_urls':expected_urls or [],'persistSnapshot':not self.dry})
+        if kind=='EXTRACT_CHAT_CONTEXT' and result:
+            return result
         if not result or not result.get('ok'):
             raise RuntimeError('Existing LEF page extraction failed')
         return result
@@ -502,7 +568,6 @@ class Runner:
         if not company:
             company_page = self.context.new_page()
             try:
-                company_page.bring_to_front()
                 self.navigate(company_page, company_url)
                 company_page.locator('main h1').wait_for(timeout=15000)
                 resolved_url = canonical(company_page.url, 'company')
@@ -605,7 +670,6 @@ class Runner:
                 self.profile_page = self.context.new_page()
             self.status = f'Opening LinkedIn profile: {url}'
             self.render()
-            self.profile_page.bring_to_front()
             self.navigate(self.profile_page, url)
             self.deadline = time.monotonic() + 45
             self.stage = 'wait_profile'
@@ -664,7 +728,6 @@ class Runner:
                 self.ledger.record(url, 'approval', 'awaiting_approval')
                 self.status = f"Ready: {evidence['name']}. Approve this recipient in LEF to continue."
                 self.stage = 'approval'
-                self.ui.bring_to_front()
         elif self.stage == 'approval':
             if not self.approval or time.time() > self.approval['expires']:
                 self.running = False
@@ -804,6 +867,7 @@ def main():
         ctypes.windll.user32.MessageBoxW(0, 'LEF is already running for this browser profile.', 'LEF', 0)
         return
     try:
+        refresh_extension_worker_cache(data / 'browser-profile', EXTENSION)
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(str(data / 'browser-profile'), headless=False,
                 channel='chromium', no_viewport=True,
@@ -811,6 +875,7 @@ def main():
             worker = next((w for w in context.service_workers if w.url.endswith('/src/background/background.js')), None)
             if not worker:
                 worker = context.wait_for_event('serviceworker', timeout=20000)
+            worker = ensure_crm_worker(context, worker)
             extension_id = worker.url.split('/')[2]
             codex_binary = ROOT / 'codex' / 'codex.exe' if FROZEN else ROOT / 'build/lef-codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
             codex = CodexConnection(codex_binary, data)
@@ -833,6 +898,12 @@ def main():
             ui.goto(f'chrome-extension://{extension_id}/src/launcher/launcher.html')
             ledger = Ledger(data / 'progress.sqlite3')
             runner = Runner(context, ui, ledger)
+            # Keep the same Runner/ReviewInterrupted classes in frozen __main__.
+            sys.modules.setdefault('main', sys.modules[__name__])
+            from message_node import MessageRunner, MessageLedger
+            message_ledger = MessageLedger(data / 'messages.sqlite3', ledger)
+            runners = {'invitations':runner, 'messages':MessageRunner(context,ui,message_ledger,scheduler=runner.scheduler)}
+            runner = runners.get(ledger.meta('selected_node'),runner)
             runner.render()
             runner.restore_recipient_display()
             runner.render()
@@ -842,7 +913,17 @@ def main():
                 while not ui.is_closed():
                     try:
                         for cmd in ui.evaluate('() => window.lefCommands.splice(0)'):
-                            runner.command(cmd)
+                            if cmd.get('action') == 'select_node':
+                                if runner.running: raise RuntimeError('Pause before selecting another workflow node.')
+                                if cmd.get('node') not in runners: raise RuntimeError('Unknown workflow node.')
+                                runner.command({'action':'pause'})
+                                runner = runners[cmd['node']]
+                                runner.dry = True
+                                ledger.meta('selected_node',cmd['node'])
+                                runner.restore_recipient_display()
+                                runner.status = 'Node selected. Load recipients, then prepare drafts.' if cmd['node']=='messages' else 'Invitation node selected. Load/resume recipients.'
+                            else:
+                                runner.command(cmd)
                         if runner.running:
                             runner.tick()
                         runner.render()
@@ -850,7 +931,7 @@ def main():
                     except ReviewInterrupted:
                         runner.render()
                     except ScheduleWait as exc:
-                        if runner.current and ledger.get(runner.current['url'])['send_attempted']:
+                        if runner.current and runner.ledger.get(runner.current['url'])['send_attempted']:
                             runner.command({'action':'pause'})
                             runner.status = 'Schedule ended after send intent; inspect LinkedIn manually. No automatic retry.'
                         else:
@@ -858,13 +939,14 @@ def main():
                         runner.render()
                         ui.wait_for_timeout(200)
                     except Exception as exc:
+                        runner.scheduler.clear_force()
                         if ui.is_closed(): break
                         runner.running = False
                         runner.status = str(exc)
                         if runner.current:
-                            row = ledger.get(runner.current['url'])
+                            row = runner.ledger.get(runner.current['url'])
                             outcome = 'confirmed_sync_error' if row['confirmed'] else 'ambiguous' if row['send_attempted'] else 'error'
-                            ledger.record(row['url'], row['step'], outcome, str(exc))
+                            runner.ledger.record(row['url'], row['step'], outcome, str(exc))
                         runner.approval = None
                         runner.batch_request = None
                         runner.approved_batch = None
@@ -872,8 +954,8 @@ def main():
                         runner.current = None
                         runner.stage = 'open'
                         runner.render()
-                        ui.bring_to_front()
             ledger.db.close()
+            message_ledger.db.close()
             codex.close()
             context.close()
     except Exception:

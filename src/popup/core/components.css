@@ -641,10 +641,19 @@
 .overview-grid .icon-green {
     color: #1b7f3b;
 }
+.overview-grid .icon-linkedin {
+    color: #0a66c2;
+}
 .overview-actions-inline {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+}
+.overview-actions-inline > .icon-btn {
+    flex-shrink: 0;
+}
+#overviewTbody > tr > td:first-child {
+    overflow: hidden;
 }
 .sort-btn {
     width: auto;
@@ -1607,3 +1616,12 @@
     display: block;
     fill: currentColor;
 }
+
+.unlinked-person #statusStepper, .unlinked-person #stepperUnderlay { display: none; }
+.person-dialog { box-sizing: border-box; width: min(28rem, 94vw); max-height: 90vh; overflow: auto; padding: 1rem; border: 1px solid #c9d2d4; border-radius: .6rem; }
+.person-dialog::backdrop { background: rgb(0 0 0 / 32%); }
+.person-dialog form, .person-dialog label, .person-dialog .matches { display: grid; gap: .4rem; }
+.person-dialog form { gap: .7rem; }
+.person-dialog input { box-sizing: border-box; width: 100%; font: inherit; font-size: 16px; padding: .4rem; }
+.person-dialog h3, .person-dialog p { margin: 0; }
+.person-dialog .actions { display: flex; flex-wrap: wrap; gap: .5rem; }

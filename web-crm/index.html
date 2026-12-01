@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<link rel="icon" type="image/png" sizes="32x32" href="crm-icon-32.png?v=2">
+<link rel="apple-touch-icon" sizes="180x180" href="crm-icon-180.png?v=2">
+<link rel="manifest" href="crm.webmanifest?v=2">
+<title>LEF CRM</title><link rel="stylesheet" href="crm.css"><script defer src="crm.js"></script></head>
+<body><header><div class="bar"><strong>LEF <span>/ CRM</span></strong><button id="logout" hidden>Sign out</button></div></header>
+<main><section id="login" hidden><h1>Sign in to LEF CRM</h1><form id="credentials">
+<label>Email<input name="email" type="email" autocomplete="username" required></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<button class="primary">Sign in</button></form></section>
+<nav id="nav" aria-label="CRM" hidden><a href="#companies">Companies</a><a href="#persons">Persons</a><a href="#campaigns">Tags</a><a href="#todo">Comunicação</a><a href="#configuration">Configuration</a></nav>
+<p id="status" role="status">Loading…</p><div id="view"></div></main></body></html>

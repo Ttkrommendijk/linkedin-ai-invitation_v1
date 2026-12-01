@@ -80,6 +80,7 @@ function collectOverviewFilterUiState() {
     archived: overviewArchivedFilterEl?.value || "",
     status: overviewStatusFilterEl?.value || "",
     accepted: filterAcceptedEl?.value || "",
+    company_city: document.getElementById("overviewCompanyCityFilter")?.value || "",
     search: overviewSearchEl?.value || "",
     sort_key: overviewSortField || "most_relevant_date",
     sort_dir: overviewSortDir === "asc" ? "asc" : "desc",
@@ -127,6 +128,7 @@ async function restoreOverviewFiltersFromStorage() {
   const savedArchived = String(savedPersons?.archived || "");
   const savedStatus = String(savedPersons?.status || "");
   const savedAccepted = String(savedPersons?.accepted || "");
+  const savedCompanyCity = String(savedPersons?.company_city || "");
   const savedSearch = String(savedPersons?.search || "");
   const savedSortKey = String(savedPersons?.sort_key || "");
   const savedSortDir = String(savedPersons?.sort_dir || "").toLowerCase();
@@ -135,6 +137,7 @@ async function restoreOverviewFiltersFromStorage() {
     "name",
     "full_name",
     "company",
+    "company_city",
     "headline",
     "status",
     "most_relevant_date",
@@ -183,6 +186,9 @@ async function restoreOverviewFiltersFromStorage() {
   overviewFilters.archived = overviewArchivedFilterEl?.value || "";
   overviewFilters.status = overviewStatusFilterEl?.value || "";
   overviewFilters.accepted = filterAcceptedEl?.value || "";
+  const cityFilterEl = document.getElementById("overviewCompanyCityFilter");
+  if (cityFilterEl) cityFilterEl.value = savedCompanyCity;
+  overviewFilters.company_city = savedCompanyCity;
   overviewSearch = overviewSearchEl?.value || "";
   updateFilterClearButton(overviewSearchEl, overviewSearchClearBtnEl);
   personGridState.sortField = overviewSortField;
@@ -637,13 +643,16 @@ function buildOverviewQueryState() {
   return {
     page: overviewPage,
     pageSize: overviewPageSize,
+    includeEmail: true,
     sortField: overviewSortField,
     sortDir: overviewSortDir,
     filters: {
       campaign: campaignFilterValue,
+      noCampaign: overviewFilters.campaign === "__no_campaign__",
       archived: overviewFilters.archived || "",
       status: overviewFilters.status || "",
       accepted: overviewFilters.accepted || "",
+      company_city: overviewFilters.company_city || "",
     },
     search: overviewSearch || "",
   };

@@ -155,15 +155,16 @@ function renderOverviewTable(rows) {
   LEF_GRID.renderGridRows({
     tbodyEl: overviewTbodyEl,
     rows: safeRows,
-    emptyColSpan: 8,
+    emptyColSpan: 9,
     actions: [
       {
         createButton: (row) => {
           const openBtn = createOverviewIconButton({
-            title: "Open",
-            ariaLabel: "Open",
+            title: "Open LinkedIn profile",
+            ariaLabel: "Open LinkedIn profile",
+            className: "icon-linkedin",
             pathD:
-              "M10 2h4v4h-1.8V4.9L7.5 9.6 6.4 8.5 11.1 3.8H10V2ZM3 4h4v1.5H4.5v6h6V9H12v4H3V4Z",
+              "M14.8 0H1.2C.54 0 0 .54 0 1.2v13.6c0 .66.54 1.2 1.2 1.2h13.6c.66 0 1.2-.54 1.2-1.2V1.2c0-.66-.54-1.2-1.2-1.2ZM4.75 13.5H2.4V6h2.35v7.5ZM3.57 4.98a1.36 1.36 0 1 1 0-2.72 1.36 1.36 0 0 1 0 2.72ZM13.5 13.5h-2.35V9.85c0-.87-.02-1.99-1.21-1.99-1.22 0-1.4.95-1.4 1.93v3.71H6.19V6h2.26v1.03h.03c.31-.59 1.08-1.21 2.22-1.21 2.38 0 2.8 1.57 2.8 3.61v4.07Z",
           });
           openBtn.addEventListener("click", (event) => {
             event.preventDefault();
@@ -171,6 +172,52 @@ function renderOverviewTable(rows) {
             openLinkedIn(row?.url || "", { newTab: shouldOpenInNewTab(event) });
           });
           return openBtn;
+        },
+      },
+      {
+        visible: (row) => Boolean(PopupCompanyController.normalizeWhatsappPhone(row?.phone)),
+        createButton: (row) => {
+          const button = createOverviewIconButton({
+            title: "Open WhatsApp chat",
+            ariaLabel: "Open WhatsApp chat",
+            className: "icon-green",
+            viewBox: "0 0 32 32",
+            pathD: "M16.02 3.2c-7.02 0-12.72 5.63-12.72 12.56 0 2.21.59 4.37 1.7 6.27l-1.8 6.77 6.96-1.76a12.9 12.9 0 0 0 5.86 1.41c7.01 0 12.72-5.64 12.72-12.57 0-6.94-5.71-12.68-12.72-12.68Zm0 22.95c-1.85 0-3.66-.5-5.24-1.45l-.38-.23-4.13 1.04 1.08-4.01-.25-.4a10.12 10.12 0 0 1-1.55-5.34c0-5.66 4.7-10.26 10.47-10.26s10.46 4.6 10.46 10.26c0 5.66-4.69 10.39-10.46 10.39Zm5.72-7.7c-.31-.16-1.86-.91-2.15-1.02-.29-.1-.5-.16-.71.16-.21.31-.82 1.02-1 1.22-.19.21-.37.23-.68.08-.31-.16-1.32-.48-2.52-1.54-.93-.82-1.56-1.84-1.74-2.15-.18-.31-.02-.48.14-.64.14-.14.31-.37.47-.55.15-.18.2-.31.31-.52.1-.21.05-.39-.03-.55-.08-.16-.71-1.7-.97-2.33-.25-.61-.51-.52-.71-.53h-.61c-.21 0-.55.08-.84.39-.29.31-1.1 1.07-1.1 2.6 0 1.54 1.13 3.03 1.29 3.24.16.21 2.23 3.37 5.41 4.73.76.32 1.35.51 1.81.65.76.24 1.45.21 2 .13.61-.09 1.86-.75 2.13-1.48.26-.73.26-1.35.18-1.48-.08-.13-.29-.21-.6-.37Z",
+          });
+          button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            PopupCompanyController.openWhatsappForPhone(row.phone, "", row.name || row.full_name, row.person_id);
+          });
+          return button;
+        },
+      },
+      {
+        visible: row => Boolean(row.email),
+        createButton: row => {
+          const button = createOverviewIconButton({title:"Email",ariaLabel:"Email",pathD:"M1 3h14v10H1zm2 1 5 4 5-4zm10 7V6l-5 4-5-4v5z"});
+          button.onclick=()=>PopupCompanyController.openEmailForAddress(row.email);
+          return button;
+        },
+      },
+      {
+        createButton: (row) => {
+          const button = createOverviewIconButton({
+            title: "Add note",
+            ariaLabel: "Add note",
+            pathD: "M3 1h7l3 3v4h-1.5V5H9V2.5H4.5v11H8V15H3V1Zm9 8h1.5v2.5H16V13h-2.5v2.5H12V13H9.5v-1.5H12V9Z",
+          });
+          button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            button.disabled = true;
+            try {
+              await openPersonDetailsFromOverviewRow(row, { addNote: true });
+            } finally {
+              button.disabled = false;
+            }
+          });
+          return button;
         },
       },
       {
@@ -203,6 +250,7 @@ function renderOverviewTable(rows) {
     columns: [
       { className: "overview-cell-text", value: (row) => row?.name || "" },
       { className: "overview-cell-text", value: (row) => row?.company || "" },
+      { className: "overview-cell-text", value: (row) => row?.company_city || "" },
       { className: "overview-cell-text", value: (row) => row?.headline || "" },
       { className: "overview-cell-text", value: (row) => row?.status || "" },
       {
@@ -218,13 +266,16 @@ function renderOverviewTable(rows) {
   });
   bindOverviewNameDetailActions(safeRows);
   bindReminderGridCells(overviewTbodyEl, safeRows);
+  personsListUi.refresh(safeRows);
   scheduleOverviewAutoSize();
 }
 
 globalThis.openPersonDetailsFromOverviewRow = openPersonDetailsFromOverviewRow;
-async function openPersonDetailsFromOverviewRow(row) {
+async function openPersonDetailsFromOverviewRow(row, { addNote = false } = {}) {
+  if (tabOverview?.classList.contains("active") && personsListUi.open(row,addNote)) return;
   const linkedinUrl = canonicalizeLinkedInUrl(row?.url || "");
-  if (!isLinkedInProfileLikeUrl(linkedinUrl)) return;
+  const personId = row?.person_id || row?.id;
+  if (!isLinkedInProfileLikeUrl(linkedinUrl) && !personId) return;
   setFooterFetchingStatus();
   try {
     selectedCompanyFromListLinkedinUrl = "";
@@ -234,6 +285,7 @@ async function openPersonDetailsFromOverviewRow(row) {
     PopupCompanyController.setSelectedExistingCompanyForLinkState(null);
     PopupState.lastProfileContextEnriched = null;
     PopupState.currentProfileContext = {
+      crmPersonId: personId,
       url: linkedinUrl,
       linkedin_url: linkedinUrl,
       name: safeTrim(row?.name),
@@ -243,10 +295,14 @@ async function openPersonDetailsFromOverviewRow(row) {
     };
     PopupState.lastProfileContextSent = PopupState.currentProfileContext;
     await refreshInvitationRowFromDb({ preserveTabs: true });
+    if (addNote && !PopupState.dbInvitationRow?.id) {
+      throw new Error("Could not load the person from CRM. No note opened.");
+    }
     setNoProfileStateVisible(false);
     renderDetailHeader({ force: true });
     updatePhaseButtons();
     setActiveTab("detail", { userInitiated: true });
+    if (addNote) PopupNotesController.startNewNote();
     setFooterStatus("Profile details loaded.");
   } catch (e) {
     setFooterStatus(`${UI_TEXT.dbErrorPrefix} ${getErrorMessage(e)}`);
@@ -261,7 +317,7 @@ function bindOverviewNameDetailActions(rows) {
   bodyRows.forEach((tr, index) => {
     const row = rows[index];
     const linkedinUrl = safeTrim(row?.url);
-    if (!isLinkedInProfileLikeUrl(linkedinUrl)) return;
+    if (!isLinkedInProfileLikeUrl(linkedinUrl) && !row?.person_id) return;
     const nameCell = tr.children[1];
     if (!nameCell) return;
     nameCell.classList.add("overview-person-name-clickable");
@@ -549,9 +605,11 @@ function getGridColumnBounds(kind, index) {
     return bounds[index] || { min: 70, max: 420 };
   }
   const bounds = [
-    { min: 72, max: 220 },
+    // Four 24px actions, three 6px gaps, and the cell padding/border.
+    { min: 134, max: 220 },
     { min: 90, max: 260 },
     { min: 90, max: 260 },
+    { min: 90, max: 240 },
     { min: 90, max: 260 },
     { min: 80, max: 180 },
     { min: 110, max: 180 },
@@ -577,10 +635,12 @@ function getGridColumnKey(kind, index) {
     "persons_actions",
     "persons_name",
     "persons_company",
+    "persons_company_city",
     "persons_headline",
     "persons_status",
     "persons_most_relevant_date",
     "persons_campaign",
+    "persons_col_7", // Preserve existing saved reminder column preferences.
   ];
   return keys[index] || `persons_col_${index}`;
 }

@@ -1,4 +1,12 @@
 
+function formatProfilePhone(value) {
+  const raw = LEFWhatsAppComposer.cleanPhoneFormatting(value);
+  if (raw === "-") return "";
+  const compact = raw.replace(/[\s().-]/g, "");
+  const brazil = compact.match(/^(?:\+?55)?([1-9][1-9])(9\d{4}|[2-9]\d{3})(\d{4})$/);
+  return brazil ? `+55 ${brazil[1]} ${brazil[2]}-${brazil[3]}` : raw;
+}
+
 async function extractCompanyDetailsFromLlm(scrapedProfileContext = null) {
   const profileContext = scrapedProfileContext;
   if (!profileContext) {
@@ -215,7 +223,7 @@ function bindProfileEditControls() {
     const targetUrl = getLinkedinUrlFromContext(
       PopupState.currentProfileContext,
     );
-    if (!targetUrl) {
+    if (!targetUrl && (isCompanyProfileMode() || !PopupState.currentProfileContext?.crmPersonId)) {
       setFooterStatus(
         isCompanyProfileMode()
           ? "Missing linkedin_id."
@@ -294,11 +302,7 @@ function bindProfileEditControls() {
           ? ""
           : detailCommentsEl?.value || "",
       );
-      const phone = safeTrim(
-        (detailPhoneEl?.value || "").trim() === "-"
-          ? ""
-          : detailPhoneEl?.value || "",
-      );
+      const phone = formatProfilePhone(detailPhoneEl?.value);
       const email = safeTrim(
         (detailEmailEl?.value || "").trim() === "-"
           ? ""

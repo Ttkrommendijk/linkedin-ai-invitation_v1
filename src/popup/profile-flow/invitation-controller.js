@@ -111,7 +111,8 @@
     }
     globalObj.setFooterFetchingStatus();
     const linkedin_url = globalObj.getLinkedinUrlFromContext(state.currentProfileContext);
-    if (!linkedin_url) {
+    const recordId = state.currentProfileContext?.crmPersonId;
+    if (!linkedin_url && !recordId) {
       state.dbInvitationRow = null;
       globalObj.hideCompanySuggestionUi();
       globalObj.setCampaignSelectValue("");
@@ -126,8 +127,8 @@
     }
 
     try {
-      const result = await globalObj.sendRuntimeMessage(messageTypes.DB_GET_INVITATION, {
-        payload: { linkedin_url },
+      const result = await globalObj.sendRuntimeMessage(recordId ? "DB_GET_INVITATION_BY_ID" : messageTypes.DB_GET_INVITATION, {
+        payload: recordId ? {id:recordId} : { linkedin_url },
       });
       const resp = result.data || {};
       if (!result.ok) {
@@ -142,7 +143,11 @@
         return;
       }
 
+      if (recordId && state.currentProfileContext?.crmPersonId !== recordId) return;
       state.dbInvitationRow = resp.row || null;
+      if (recordId && resp.row) {
+        Object.assign(state.currentProfileContext, {url: resp.row.linkedin_url || "", linkedin_url: resp.row.linkedin_url || "", name: resp.row.full_name});
+      }
       await maybeAutocorrectLegacyMessageCount();
       await globalObj.applyCampaignSelectionFromProfile();
       await globalObj.setLanguage(

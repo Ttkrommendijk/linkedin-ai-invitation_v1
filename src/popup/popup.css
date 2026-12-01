@@ -2,6 +2,7 @@
 @import url("core/base-layout.css");
 @import url("core/components.css");
 @import url("core/tabs-panels.css");
+@import url("../shared/whatsapp-composer.css");
 
 .sub-tabs {
     display: flex;
@@ -52,3 +53,24 @@
 #openai-provider fieldset { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 12px; border: 1px solid #ccc; border-radius: 6px; }
 #openai-provider fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 #openai-provider input[type="radio"] { width: auto; margin: 0; }
+
+.lusha-dialog { width: 480px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); box-sizing: border-box; overflow: auto; border: 1px solid #ccd5dc; border-radius: 10px; padding: 18px; color: #172b3a; }
+.lusha-dialog::backdrop { background: rgba(0,0,0,.28); }
+.lusha-dialog p { overflow-wrap: anywhere; }
+.lusha-dialog [data-lusha-selection] { margin: 4px 2px; }
+.lusha-dialog #lushaClose { margin-top: 14px; }
+.free-prompt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.free-prompt-actions > button { width: auto; }
+.free-prompt-actions > [hidden] { display: none; }
+.sent-message-dialog { width: 460px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); box-sizing: border-box; overflow: auto; border: 1px solid #ccd5dc; border-radius: 10px; padding: 18px; color: #172b3a; }
+.sent-message-dialog::backdrop { background: rgba(0,0,0,.28); }
+.sent-message-dialog p { overflow-wrap: anywhere; }
+.sent-message-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.sent-message-dialog .row { display: flex; gap: 8px; }
+
+#excludeFromOutreach { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; width: auto; min-height: 44px; padding: 4px 8px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#outreachSwitchLabel { font-size: 12px; line-height: 1.25; }
+#excludeFromOutreach:disabled { cursor: default; }
+.outreach-switch-icon { display: inline-flex; align-items: center; box-sizing: border-box; width: 32px; height: 18px; padding: 2px; border-radius: 12px; background: #697682; }
+.outreach-switch-icon::after { content: ''; width: 14px; height: 14px; border-radius: 50%; background: white; }
+#excludeFromOutreach[aria-checked="true"] .outreach-switch-icon { justify-content: flex-end; background: #176750; }

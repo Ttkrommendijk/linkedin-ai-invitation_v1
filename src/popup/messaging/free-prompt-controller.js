@@ -30,6 +30,7 @@
   }
 
   function clearFreePromptPreview() {
+    globalObj.PopupFreePromptDelivery?.clear();
     if (dom.freePromptPreviewEl) dom.freePromptPreviewEl.textContent = "";
     if (typeof messageController.updateFreePromptCopyButtonState === "function") {
       messageController.updateFreePromptCopyButtonState();
@@ -68,6 +69,7 @@
         return;
       }
       generating = true;
+      const recipient = globalObj.PopupFreePromptDelivery?.captureRecipient();
       clearFreePromptPreview();
       dom.generateFreePromptBtnEl.disabled = true;
       dom.generateFreePromptBtnEl.textContent = 'Generating...';
@@ -80,6 +82,13 @@
         const existingLinkedinUrl = globalObj.getLinkedinUrlFromContext(existingContext);
         if (existingContext && (existingLinkedinUrl || existingContext.id || existingContext.phone)) {
           profileForGeneration = { ...existingContext };
+          const tab = await profileController.getActiveTabForProfileCheck?.().catch(() => null);
+          const page = globalObj.detectLinkedInPageType(tab?.url || "");
+          if (page.page_type === "person" && existingLinkedinUrl &&
+              page.linkedin_id === globalObj.canonicalizeLinkedInUrl(existingLinkedinUrl)) {
+            const fresh = await profileController.getFreshScrapeForPage(page,{source:"free_prompt",force:true}).catch(() => null);
+            if (fresh && !fresh.scraped_at) profileForGeneration = {...existingContext,...fresh};
+          }
         } else {
           const activeTab = await profileController.getActiveTabForProfileCheck?.().catch(() => null);
           const pageInfo = globalObj.detectLinkedInPageType(activeTab?.url || "");
@@ -107,14 +116,15 @@
         chrome.storage.sync.get(["model"]),
       ]);
       let apiKey = (apiKeyLocal || "").trim();
-      if (!apiKey && !await globalObj.LEFOpenAIConnection?.usesCodex()) {
+      const serverGeneration = document.documentElement.dataset.profileSource === "crm-record";
+      if (!apiKey && !serverGeneration && !await globalObj.LEFOpenAIConnection?.usesCodex()) {
         const typed = (dom.apiKeyEl?.value || "").trim();
         if (typed) {
           apiKey = typed;
           await chrome.storage.local.set({ apiKey });
         }
       }
-      if (!apiKey && !await globalObj.LEFOpenAIConnection?.usesCodex()) {
+      if (!apiKey && !serverGeneration && !await globalObj.LEFOpenAIConnection?.usesCodex()) {
         globalObj.setFooterStatus?.(globalObj.UI_TEXT.setApiKeyInConfig);
         return;
       }
@@ -144,7 +154,7 @@
       const send = globalObj.sendRuntimeMessage || utils.sendRuntimeMessage;
       const result = await send("GENERATE_FREE_PROMPT", {
         payload,
-      });
+      }, serverGeneration ? {timeoutMs:100000} : {});
       requestPending = false;
       const resp = result.data || {};
       if (!result.ok || !resp?.ok) {
@@ -155,6 +165,7 @@
       if (dom.freePromptPreviewEl) {
         dom.freePromptPreviewEl.textContent = generatedText;
       }
+      globalObj.PopupFreePromptDelivery?.setGeneratedMessage(recipient, generatedText);
       messageController.updateFreePromptCopyButtonState?.();
       generationStatus.textContent = generatedText ? 'New message generated. Ready to copy.' : 'No message returned.';
       globalObj.setFooterStatus?.(
@@ -166,6 +177,7 @@
       if (dom.freePromptPreviewEl) {
         dom.freePromptPreviewEl.textContent = "";
       }
+      globalObj.PopupFreePromptDelivery?.clear();
       messageController.updateFreePromptCopyButtonState?.();
       globalObj.setFooterStatus?.(
         `${globalObj.UI_TEXT.errorPrefix} ${globalObj.getErrorMessage(e)}`,

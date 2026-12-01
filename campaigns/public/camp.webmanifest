@@ -1,0 +1,10 @@
+{
+  "name": "LEF Campanhas",
+  "short_name": "LEF Campanhas",
+  "start_url": "/",
+  "display": "browser",
+  "icons": [
+    {"src": "/camp-icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/camp-icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

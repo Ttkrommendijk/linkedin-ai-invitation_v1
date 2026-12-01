@@ -38,7 +38,7 @@ Deno.serve(async req=>{
       const existing=list.data?.find((item: {endpoint: string})=>item.endpoint===endpoint);
       const response=await fetch(existing?`https://api.resend.com/webhooks/${existing.id}`:'https://api.resend.com/webhooks',{
         method:existing?'GET':'POST',headers,signal:AbortSignal.timeout(15000),
-        ...(existing?{}:{body:JSON.stringify({endpoint,events:['email.sent','email.delivered','email.bounced','email.complained','email.clicked','email.failed','email.suppressed']})}),
+        ...(existing?{}:{body:JSON.stringify({endpoint,events:['email.scheduled','email.sent','email.delivered','email.delivery_delayed','email.bounced','email.complained','email.opened','email.clicked','email.failed','email.suppressed']})}),
       });
       if(!response.ok)return reply({error:'webhook_configuration_failed',provider_http_status:response.status},409);
       const hook=await response.json();

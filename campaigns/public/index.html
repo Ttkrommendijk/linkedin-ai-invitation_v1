@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Campaigns &middot; LEF</title
+  ><link rel="stylesheet" href="/style.css" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/camp-icon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/camp-icon-180.png" />
+  <meta name="apple-mobile-web-app-title" content="LEF Campanhas" />
+  <link rel="manifest" href="/camp.webmanifest" />
+  <main>
+    <header>
+      <h1>Campaigns</h1>
+      <span id="mode"></span><button id="logout" hidden>Sign out</button>
+    </header>
+    <form id="login">
+      <h2>Owner sign-in</h2>
+      <label
+        >Email<input
+          name="email"
+          type="email"
+          autocomplete="username"
+          required /></label
+      ><label
+        >Password<input
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required /></label
+      ><button>Sign in</button>
+    </form>
+    <section id="panel" hidden>
+      <label>Campaign<select id="campaign"></select></label>
+      <div role="tablist" aria-label="Campaign views">
+        <button type="button" role="tab" id="settings-tab" aria-controls="settings-panel" aria-selected="true">Campaign settings</button>
+        <button type="button" role="tab" id="persons-tab" aria-controls="persons-panel" aria-selected="false" tabindex="-1">Pessoas</button>
+      </div>
+      <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab">
+      <form id="setup">
+        <h2>Campanha</h2>
+        <label>Marca dos e-mails
+          <select id="email-brand">
+            <option value="">Sem classifica&ccedil;&atilde;o</option>
+            <option>ServiceFlow</option>
+            <option>LEF Brasil</option>
+          </select>
+        </label>
+        <label>Nome<input id="campaign-name" required maxlength="160"></label>
+        <label
+          >Objective, offer and tone<textarea
+            id="brief"
+            rows="3"
+            required
+            maxlength="4000"
+          ></textarea>
+        </label>
+        <div class="pair">
+          <label>Max emails per person<input id="email-max" type="number" min="0" max="20" required></label>
+          <label>Max WhatsApp messages per person<input id="whatsapp-max" type="number" min="0" max="20" required></label>
+        </div>
+        <p id="legacy-max" hidden></p>
+        <div>
+          <label
+            >Minimum days between touches<input
+              id="days"
+              type="number"
+              min="1"
+              max="90"
+              value="3"
+              required
+          /></label>
+        </div>
+        <button>Salvar campanha</button
+        ><button id="active" type="button" hidden></button>
+      </form>
+      <form id="pacing">
+        <h2>Daily sending limits</h2>
+        <p>These limits apply across all campaigns. Set a channel to 0 to pause sends through it.</p>
+        <div class="pair">
+          <label>Emails per day<input type="number" name="EMAIL_LIMIT" min="0" max="20" required></label>
+          <label>WhatsApp messages per day<input type="number" name="WHATSAPP_LIMIT" min="0" max="20" required></label>
+        </div>
+        <label>Combined daily limit<input type="number" name="DAILY_LIMIT" min="1" max="40" required></label>
+        <div class="pair">
+          <label>Emails per hour<input type="number" name="EMAIL_HOURLY_LIMIT" min="1" max="40" required></label>
+          <label>WhatsApp messages per hour<input type="number" name="WHATSAPP_HOURLY_LIMIT" min="1" max="40" required></label>
+        </div>
+        <details>
+          <summary>Sending days, hours and spacing</summary>
+          <fieldset class="sending-days"><legend>Sending days</legend>
+            <label><input type="checkbox" name="SEND_DAYS" value="Mon">Mon</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Tue">Tue</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Wed">Wed</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Thu">Thu</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Fri">Fri</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Sat">Sat</label>
+            <label><input type="checkbox" name="SEND_DAYS" value="Sun">Sun</label>
+          </fieldset>
+          <p id="timezone"></p>
+          <div class="pair">
+            <label>Start hour<input type="number" name="START_HOUR" min="0" max="23" required></label>
+            <label>End hour<input type="number" name="END_HOUR" min="1" max="24" required></label>
+          </div>
+          <label>Minimum spacing in minutes<input type="number" name="MIN_GAP_MINUTES" min="1" max="240" required></label>
+        </details>
+        <button>Save sending limits</button>
+      </form>
+      </div>
+      <div role="tabpanel" id="persons-panel" aria-labelledby="persons-tab" hidden>
+      <section>
+        <div class="people-heading"><h2 id="people-total">Pessoas</h2><button id="refresh-audience" type="button" aria-label="Atualizar lista" title="Atualizar lista"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button></div>
+        <div id="people-summary" class="people-summary"></div>
+        <div class="people-tools">
+        <details><summary>Adicionar pessoas</summary><form id="enrollment">
+        <label>Nome<input name="name" type="search"></label><label>Empresa<input name="company" type="search"></label>
+        <label>Tag<select name="tag" id="audience-tag"></select></label>
+        <label>Canal disponível<select name="channel"><option value="">Todos</option><option value="email">E-mail</option><option value="whatsapp">WhatsApp</option></select></label>
+        <button>Buscar pessoas</button></form><div id="matches"></div></details>
+        <details><summary>Filtrar e ordenar</summary>
+        <div class="audience-controls">
+          <label><input type="checkbox" id="active-only" /> Apenas ativos</label>
+          <label>Ordenar por
+            <select id="audience-order">
+              <option value="priority">Prioridade</option>
+              <option value="name">Nome (A–Z)</option>
+              <option value="next">Próxima ação planejada</option>
+              <option value="last">Última ação executada</option>
+            </select>
+          </label>
+        </div></details></div>
+        <div id="audience"></div>
+      </section>
+      <form id="searchForm">
+        <h2>Personal exclusions</h2>
+        <label>Find a CRM contact<input id="search" type="search" /></label
+        ><button>Search</button>
+        <div id="people"></div>
+      </form>
+      </div>
+    </section>
+    <dialog id="message-view" aria-labelledby="message-title">
+      <form method="dialog"><button aria-label="Fechar">×</button></form>
+      <h2 id="message-title"></h2>
+      <p id="message-meta"></p>
+      <p id="message-body"></p>
+    </dialog>
+    <p role="status" id="status"></p>
+  </main>
+  <script type="module" src="/app.js"></script>
+</html>

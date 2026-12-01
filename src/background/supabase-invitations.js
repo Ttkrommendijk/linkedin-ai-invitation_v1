@@ -42,7 +42,54 @@
     ]))];
   }
 
-  // paste invitation functions here
+  function profileKey(value) {
+    try {
+      const u = new URL(value);
+      if (u.protocol !== "https:" || !/^(?:www\.|br\.)?linkedin\.com$/i.test(u.host)) return "";
+      return (u.pathname.match(/^\/in\/((?:[a-z\d_-]|%[a-f\d]{2}){1,600})\/?$/i)?.[1] || "").toLowerCase();
+    } catch { return ""; }
+  }
+
+  async function profileSnapshot(url, scrape) {
+    const key = profileKey(url);
+    if (!key) return null;
+    const profile = {};
+    if (scrape) {
+      if (profileKey(scrape.url) !== key) throw Error("Profile identity changed during extraction.");
+      for (const field of ["name","first_name","headline","company","location","about","recent_experience","excerpt_fallback"]) {
+        const value = typeof scrape[field] === "string" && scrape[field].trim();
+        if (value) profile[field] = value.slice(0, field === "about" ? 4000 : 1200);
+      }
+      if (!profile.name || !(profile.headline || profile.about || profile.recent_experience || profile.excerpt_fallback)) return null;
+    }
+    const {supabaseUrl,supabaseAnonKey,accessToken,userId} = await getSupabaseRequestContext();
+    const query = scrape ? "on_conflict=owner_id,profile_key" :
+      new URLSearchParams({owner_id:"eq."+userId,profile_key:"eq."+key,select:"profile,scraped_at",limit:"1"});
+    const response = await fetchWithTimeout(supabaseUrl+"/rest/v1/linkedin_profile_snapshots?"+query,{
+      method:scrape ? "POST" : "GET",
+      headers:{apikey:supabaseAnonKey,Authorization:"Bearer "+accessToken,"Content-Type":"application/json",
+        Prefer:scrape ? "resolution=merge-duplicates,return=minimal" : ""},
+      body:scrape ? JSON.stringify({owner_id:userId,profile_key:key,profile}) : undefined
+    },5000,"Profile snapshot");
+    if (!response.ok) throw Error("Saved profile unavailable ("+response.status+").");
+    if (scrape) return null;
+    const [row] = await response.json();
+    return row ? {...row.profile,url:canonicalizeLinkedInUrl(url),scraped_at:row.scraped_at} : null;
+  }
+
+  async function withSavedPromptProfile(payload) {
+    const p = payload.profile;
+    if (!(payload.include_profile ?? payload.includeProfile) || !p || p.is_company_profile || p.scraped_at) return payload;
+    const url = p.linkedin_url || p.url || p.profile_url;
+    if (!profileKey(url)) return payload;
+    const saved = await profileSnapshot(url).catch(() => null);
+    if (!saved) return payload;
+    const merged = {...saved};
+    for (const [field,value] of Object.entries(p)) {
+      if (value != null && value !== "") merged[field] = value;
+    }
+    return {...payload,profile:merged};
+  }
 
   async function supabaseUpsertInvitation(row) {
     const { supabaseUrl, supabaseAnonKey, accessToken, userId } =
@@ -77,42 +124,20 @@
   }
 
   async function supabaseUpdateFirstMessage({
+    id,
     linkedin_url,
     first_message,
     first_message_generated_at,
   }) {
-    const { supabaseUrl, supabaseAnonKey, accessToken } =
-      await getSupabaseRequestContext();
-    const targetUrl = normalizeLinkedinInvitationUrl(linkedin_url);
-    const url = `${supabaseUrl}/rest/v1/linkedin_invitations?linkedin_url=eq.${encodeURIComponent(targetUrl)}`;
-    const patch = {
+    // Use the same ID-resolving, checked update as status writes. A canonical
+    // URL equality filter can silently miss legacy/regional URL rows.
+    return await patchInvitationStatus({ id, linkedin_url }, {
       first_message,
       first_message_generated_at,
-    };
-
-    const res = await fetchWithTimeout(
-      url,
-      {
-        method: "PATCH",
-        headers: {
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-          Prefer: "return=minimal",
-        },
-        body: JSON.stringify(patch),
-      },
-      15000,
-      "Supabase request",
-    );
-
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      throw createProviderHttpError("supabase", res.status, txt);
-    }
+    }, "id,linkedin_url,first_message,first_message_generated_at,first_message_sent_at");
   }
 
-  async function patchInvitationStatus({ id, linkedin_url }, patch) {
+  async function patchInvitationStatus({ id, linkedin_url }, patch, select = "id") {
     let targetId = normalizeProfileField(id);
     if (!targetId) {
       const existing = await supabaseGetInvitationByLinkedinUrl(linkedin_url);
@@ -123,7 +148,7 @@
     }
     const { supabaseUrl, supabaseAnonKey, accessToken } =
       await getSupabaseRequestContext();
-    const url = `${supabaseUrl}/rest/v1/linkedin_invitations?id=eq.${encodeURIComponent(targetId)}&select=id`;
+    const url = `${supabaseUrl}/rest/v1/linkedin_invitations?id=eq.${encodeURIComponent(targetId)}&select=${select}`;
     const res = await fetchWithTimeout(
       url,
       {
@@ -147,6 +172,7 @@
     if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== targetId) {
       throw new Error("Status was not updated. Refresh the profile and check your access before trying again.");
     }
+    return rows[0];
   }
 
   async function supabaseMarkStatus({ id, linkedin_url, status }) {
@@ -316,6 +342,7 @@
       url,
       {
         method: "GET",
+        cache: "no-store",
         headers: {
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${accessToken}`,
@@ -349,6 +376,7 @@
       url,
       {
         method: "GET",
+        cache: "no-store",
         headers: {
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${accessToken}`,
@@ -382,6 +410,7 @@
       getUrl,
       {
         method: "GET",
+        cache: "no-store",
         headers: {
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${accessToken}`,
@@ -613,6 +642,7 @@
       url,
       {
         method: "GET",
+        cache: "no-store",
         headers: {
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${accessToken}`,
@@ -642,7 +672,21 @@
     return matches;
   }
 
+  async function personIdentityRequest(operation,payload) {
+    const {supabaseUrl,supabaseAnonKey,accessToken}=await getSupabaseRequestContext();
+    const res=await fetchWithTimeout(supabaseUrl+"/rest/v1/rpc/"+operation,{
+      method:"POST",headers:{apikey:supabaseAnonKey,Authorization:"Bearer "+accessToken,"Content-Type":"application/json"},
+      body:JSON.stringify(payload)
+    },15000,"CRM contact request");
+    const data=await res.json();
+    if (!res.ok) throw Error(data.code==="P0001" ? data.message : "Could not save the person. Reopen their record to check before retrying.");
+    return data;
+  }
+
   globalObj.LEFSupabaseInvitations = Object.freeze({
+    profileSnapshot,
+    withSavedPromptProfile,
+    crmMessageContract: 2,
     supabaseUpsertInvitation,
     supabaseUpdateFirstMessage,
     supabaseMarkStatus,
@@ -651,6 +695,8 @@
     supabaseSetAcceptedAtNow,
     supabaseClearAcceptedAt,
     supabaseUpdateProfileDetailsOnly,
+    createManualPerson: p=>personIdentityRequest("crm_create_manual_person",p),
+    attachPersonProfile: p=>personIdentityRequest("crm_attach_person_profile",p),
     supabaseUpdateProfileFields,
     supabaseGetInvitationByLinkedinUrl,
     supabaseGetInvitationById,

@@ -494,11 +494,11 @@ function runPopupInit() {
   });
   loadMessageLanguage().catch((_e) => {});
   loadFreePromptLanguage().catch((_e) => {});
-  PopupCampaignController.loadCampaignOptions({ keepSelected: true })
+  globalThis.overviewPreferencesReady = PopupCampaignController.loadCampaignOptions({ keepSelected: true })
     .then(() => PopupCampaignController.applyCampaignSelectionFromProfile())
     .catch((_e) => {})
     .finally(() => {
-      PopupOverviewController.restoreOverviewFiltersFromStorage()
+      return PopupOverviewController.restoreOverviewFiltersFromStorage()
         .then(() => {
           if (tabOverview?.classList.contains("active")) {
             overviewPage = 1;

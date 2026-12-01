@@ -1,0 +1,44 @@
+html,body { width:100%!important; max-width:100%; margin:0; height:100%; }
+#sidePanelRoot { width:100%; height:100%; max-height:none; }
+#topTabs { display:none!important }
+html[data-screen="persons-list"] :is(#listTabsRow,.comm-status-footer) {display:none!important}
+body:not([data-ready]) #sidePanelRoot { visibility:hidden }
+body:not([data-ready]):has(#sidePanelRoot)::before { content:"Loading CRM record…"; position:absolute; padding:1rem; color:#536b71 }
+html[data-page-scroll], html[data-page-scroll] body,
+html[data-page-scroll] body #sidePanelRoot, html[data-page-scroll] body #innerContentContainer,
+html[data-page-scroll] body #tabOverview.active, html[data-page-scroll] body #tabOverview .overview-grid-wrap {
+  height:auto; max-height:none; flex:none; overflow:visible;
+}
+html[data-page-scroll] dialog[open] {
+  position:fixed; top:var(--dialog-top,8px); bottom:auto; margin:0 auto;
+  max-height:var(--dialog-height,90vh); overflow:auto;
+}
+#innerContentContainer { padding:8px; }
+.row.inline:is(.detail-tabs,.config-inner-tabs,.auth-inner-tabs), .sub-tabs {
+  flex-wrap:nowrap; min-width:0; max-width:100%; overflow-x:auto; scrollbar-width:thin;
+}
+.row.inline:is(.detail-tabs,.config-inner-tabs,.auth-inner-tabs) > button, .sub-tabs > button {
+  flex:1 0 auto; white-space:nowrap;
+}
+.web-clear { border:0; background:transparent; cursor:pointer; font-size:1.2em }
+@media(max-width:700px){
+  .detail-person-top { display:grid; grid-template-columns:minmax(0,1fr) }
+  .detail-person-name { box-sizing:border-box }
+  .detail-person-actions { flex-wrap:wrap }
+  .detail-person-actions button { margin:0 }
+  #tabTodo .overview-grid-wrap { overflow:visible }
+  #tabTodo .standard-grid,#tabTodo .standard-grid tbody { display:block; width:100%!important; min-width:0!important }
+  #tabTodo .standard-grid thead { display:none }
+  #tabTodo .standard-grid tbody tr { display:block;height:auto;border:1px solid #d4dfe0;border-radius:9px;margin:.6rem 0;padding:.55rem }
+  #tabTodo .standard-grid td { white-space:normal;display:grid;grid-template-columns:40% minmax(0,1fr);gap:.5rem;overflow-wrap:anywhere;width:auto;border:0 }
+  #tabTodo .standard-grid td button { min-width:0;white-space:normal;overflow-wrap:anywhere }
+  #tabTodo .standard-grid td:before { content:attr(data-label);color:#536b71 }
+}
+
+.person-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}

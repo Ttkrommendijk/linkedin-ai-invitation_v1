@@ -159,6 +159,7 @@ function initPopupGridUtils() {
     columns,
     state,
     onStateChange,
+    serverSorted = false,
     emptyText = "No rows.",
   }) {
     if (!tableEl || !tbodyEl || !Array.isArray(columns)) return;
@@ -166,7 +167,7 @@ function initPopupGridUtils() {
     const sortField = safeText(gridState.sortField || columns[0]?.key || "");
     const sortDir = String(gridState.sortDir || "asc").toLowerCase() === "desc" ? "desc" : "asc";
     const sourceRows = Array.isArray(rows) ? rows.slice() : [];
-    const sortedRows = sortField
+    const sortedRows = sortField && !serverSorted
       ? sourceRows.sort((a, b) => {
           const col = columns.find((candidate) => candidate.key === sortField);
           const getValue = col?.sortValue || col?.value;
@@ -181,6 +182,12 @@ function initPopupGridUtils() {
       clearElement(headerRow);
       for (const col of columns) {
         const th = document.createElement("th");
+        th.scope = "col";
+        if (col.sortable === false) {
+          th.textContent = col.label;
+          headerRow.appendChild(th);
+          continue;
+        }
         if (col.width) th.style.width = col.width;
         const btn = document.createElement("button");
         btn.type = "button";
@@ -218,6 +225,7 @@ function initPopupGridUtils() {
       const tr = document.createElement("tr");
       for (const col of columns) {
         const td = document.createElement("td");
+        td.dataset.label = col.label || col.key || "";
         if (col.className) td.className = col.className;
         const content = typeof col.value === "function" ? col.value(row) : row?.[col.key];
         appendCellContent(td, content);

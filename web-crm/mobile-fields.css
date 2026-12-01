@@ -1,0 +1,7 @@
+/* iOS Safari zooms the page when a small text control receives focus. */
+@media (pointer: coarse), (max-width: 700px) {
+  input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="hidden"]),
+  select, textarea, [contenteditable="true"] {
+    font-size: max(16px, 1em) !important;
+  }
+}

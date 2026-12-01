@@ -25,9 +25,12 @@ const escapeHtml = value => value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&l
 export function renderEmail(row, publicUrl) {
   const unsubscribe = `${publicUrl}/unsubscribe?token=${row.unsubscribe_token}`;
   const footer = row.is_test ? '' : `\n\nPara não receber mais emails da LEF: ${unsubscribe}`;
-  const plain = row.body_text + footer;
+  const parts = row.message_key?.startsWith('journey/') ? row.body_text.split(/\*\*([^*\r\n]+)\*\*/g) : [row.body_text];
+  const plain = parts.join('') + footer;
   // Only HTTPS URLs become links. Everything else remains escaped literal text.
-  const html = '<div style="font-family:Arial,sans-serif;line-height:1.5">' + escapeHtml(plain).replace(/https:\/\/[^\s<>]+/g, url => `<a href="${url}">${url}</a>`).replace(/\n/g, '<br>') + '</div>';
+  const format = value => escapeHtml(value).replace(/https:\/\/[^\s<>]+/g, url => `<a href="${url}">${url}</a>`).replace(/\n/g, '<br>');
+  const html = '<div style="font-family:Arial,sans-serif;line-height:1.5">' +
+    parts.map((part,i) => i % 2 ? '<strong>'+format(part)+'</strong>' : format(part)).join('') + format(footer) + '</div>';
   return { from: row.from_address, to: [row.recipient], reply_to: row.reply_to, subject: row.subject, text: plain, html,
     tags: [{ name: 'lef_email_id', value: row.id }],
     ...(row.is_test ? {} : { headers: { 'List-Unsubscribe': `<${unsubscribe}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }),

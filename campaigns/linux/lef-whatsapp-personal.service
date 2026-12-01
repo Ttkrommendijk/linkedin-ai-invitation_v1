@@ -1,0 +1,17 @@
+[Unit]
+Description=LEF CRM personal WhatsApp linked device
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/.local/share/lef-whatsapp-personal/app
+EnvironmentFile=%h/.local/share/lef-whatsapp-personal/bridge.env
+Environment=BRIDGE_ROLE=personal
+Environment=BRIDGE_STATE_DIR=%h/.local/share/lef-whatsapp-personal/state
+ExecStart=%h/.local/share/lef-whatsapp/runtime/bin/node bridge.js
+UMask=0077
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

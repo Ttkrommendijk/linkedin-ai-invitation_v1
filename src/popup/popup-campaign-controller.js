@@ -300,7 +300,7 @@
     }
     const emptyOptionEl = document.createElement("option");
     emptyOptionEl.value = "";
-    emptyOptionEl.textContent = "Select campaign";
+    emptyOptionEl.textContent = "Select tag";
     campaignSelectEl.appendChild(emptyOptionEl);
     for (const campaignRow of campaignRows || []) {
       appendCampaignOption(campaignRow);
@@ -317,7 +317,7 @@
     }
     const emptyOptionEl = document.createElement("option");
     emptyOptionEl.value = "";
-    emptyOptionEl.textContent = "Select campaign";
+    emptyOptionEl.textContent = "Select tag";
     companyCampaignSelectEl.appendChild(emptyOptionEl);
     for (const campaignRow of state.knownCampaignRows) {
       const optionEl = buildCampaignOptionElement(campaignRow);
@@ -339,11 +339,11 @@
     }
     const allOptionEl = document.createElement("option");
     allOptionEl.value = "";
-    allOptionEl.textContent = "All campaigns";
+    allOptionEl.textContent = "All tags";
     filterCampaignEl.appendChild(allOptionEl);
     const noCampaignOptionEl = document.createElement("option");
     noCampaignOptionEl.value = "__no_campaign__";
-    noCampaignOptionEl.textContent = "No campaign";
+    noCampaignOptionEl.textContent = "No tag";
     filterCampaignEl.appendChild(noCampaignOptionEl);
 
     const uniqueRows = Array.from(
@@ -382,7 +382,7 @@
     }
     const allOptionEl = document.createElement("option");
     allOptionEl.value = "";
-    allOptionEl.textContent = "All campaigns";
+    allOptionEl.textContent = "All tags";
     companyCampaignFilterEl.appendChild(allOptionEl);
 
     const uniqueRows = Array.from(
@@ -465,7 +465,7 @@ colorInputEl.classList.add("form-control");
               }
               await refreshPersonCampaignLinksFn();
               await refreshCompanyPeopleList();
-              setFooterStatus("Campaign color updated.");
+              setFooterStatus("Tag color updated.");
             } catch (e) {
               setFooterStatus(`DB error: ${getErrorMessage(e)}`);
             } finally {
@@ -486,7 +486,7 @@ colorInputEl.classList.add("form-control");
       const chipEl = document.createElement("span");
       chipEl.className = "campaign-chip";
       applyCampaignChipColor(chipEl, campaignColor);
-      chipEl.title = "Click to set campaign color";
+      chipEl.title = "Click to set tag color";
       const nameEl = document.createElement("span");
       nameEl.className = "campaign-chip-name";
       nameEl.textContent = campaignName;
@@ -510,7 +510,7 @@ colorInputEl.classList.add("form-control");
             throw new Error(getErrorMessage(result.error));
           }
           await refreshPersonCampaignLinksFn();
-          setFooterStatus("Campaign link removed.");
+          setFooterStatus("Tag link removed.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -544,7 +544,7 @@ colorInputEl.classList.add("form-control");
         chipEl.style.backgroundColor = campaignColor;
         chipEl.style.color = pickCampaignTextColor(campaignColor);
       }
-      chipEl.title = "Click to set campaign color";
+      chipEl.title = "Click to set tag color";
       const nameEl = document.createElement("span");
       nameEl.className = "campaign-chip-name";
       nameEl.textContent = campaignName;
@@ -579,7 +579,7 @@ colorInputEl.classList.add("form-control");
             ),
           );
           await refreshCompanyPeopleList();
-          setFooterStatus("Campaign link removed from all linked persons.");
+          setFooterStatus("Tag link removed from all linked persons.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -633,7 +633,7 @@ colorInputEl.classList.add("form-control");
           if (typeof onSaved === "function") {
             await onSaved();
           }
-          setFooterStatus("Campaign color updated.");
+          setFooterStatus("Tag color updated.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -758,7 +758,7 @@ colorInputEl.classList.add("form-control");
     await saveLastActiveCampaign(normalizedCampaignId);
     if (!normalizedCampaignId) return;
     await linkCampaignToCurrentPerson(normalizedCampaignId);
-    setFooterStatus("Campaign linked.");
+    setFooterStatus("Tag linked.");
   }
 
   async function renameSelectedCampaign(campaignName) {
@@ -767,8 +767,8 @@ colorInputEl.classList.add("form-control");
       getErrorMessageFromUtils || requireFn("getErrorMessage");
     const campaignId = String(campaignSelectEl?.value || "").trim();
     const nextName = normalizeCampaignValue(campaignName);
-    if (!campaignId) throw new Error("Select a campaign first.");
-    if (!nextName) throw new Error("Campaign name is required.");
+    if (!campaignId) throw new Error("Select a tag first.");
+    if (!nextName) throw new Error("Tag name is required.");
     const result = await sendRuntimeMessage("DB_UPDATE_CAMPAIGN", {
       payload: {
         campaign_id: campaignId,
@@ -873,7 +873,7 @@ colorInputEl.classList.add("form-control");
       try {
         await renameSelectedCampaign(renameCampaignNameEl?.value || "");
         setRenameCampaignRowVisible(false);
-        setFooterStatus("Campaign renamed.");
+        setFooterStatus("Tag renamed.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {
@@ -904,7 +904,7 @@ colorInputEl.classList.add("form-control");
           ),
         );
         await refreshCompanyPeopleList();
-        setFooterStatus("Campaign linked to all persons.");
+        setFooterStatus("Tag linked to all persons.");
         companyCampaignSelectEl.value = "";
         updateCompanyRenameCampaignButtonState();
       } catch (e) {
@@ -938,7 +938,7 @@ colorInputEl.classList.add("form-control");
         }
         await loadCampaignOptions({ keepSelected: true });
         setCompanyNewCampaignRowVisible(false);
-        setFooterStatus("Campaign created.");
+        setFooterStatus("Tag created.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {
@@ -987,7 +987,7 @@ colorInputEl.classList.add("form-control");
         companyCampaignSelectEl.value = campaignId;
         updateCompanyRenameCampaignButtonState();
         await refreshCompanyPeopleList();
-        setFooterStatus("Campaign renamed.");
+        setFooterStatus("Tag renamed.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {
@@ -1005,7 +1005,7 @@ colorInputEl.classList.add("form-control");
     const campaignId = safeTrim(campaignSelectEl?.value);
     if (!campaignId) return;
     const confirmed = window.confirm(
-      "Archive this campaign? It will disappear from active selections.",
+      "Archive this tag? It will disappear from active selections.",
     );
     if (!confirmed) return;
 
@@ -1019,7 +1019,7 @@ colorInputEl.classList.add("form-control");
       }
 
       await loadCampaignOptions({ keepSelected: false });
-      setFooterStatus("Campaign archived.");
+      setFooterStatus("Tag archived.");
     } catch (e) {
       setFooterStatus(`DB error: ${getErrorMessage(e)}`);
     }

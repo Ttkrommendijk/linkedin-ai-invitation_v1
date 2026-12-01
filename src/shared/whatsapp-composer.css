@@ -1,0 +1,23 @@
+.whatsapp-composer {
+  box-sizing: border-box;
+  width: min(28rem, calc(100% - 1.5rem));
+  border: 1px solid #cbd5db;
+  border-radius: 10px;
+  padding: 1rem;
+}
+.whatsapp-composer::backdrop { background: rgb(0 0 0 / 32%); }
+.whatsapp-composer h3 { margin: 0; }
+.whatsapp-composer select { display:block; width:100%; box-sizing:border-box; font:inherit; font-size:16px; margin:.4rem 0 }
+.whatsapp-composer textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; margin: .4rem 0 1rem; }
+.whatsapp-composer > div { display: flex; align-items: center; gap: .8rem; justify-content: flex-end; flex-wrap: wrap; }
+
+.whatsapp-composer input[type="datetime-local"] { display:block; width:100%; box-sizing:border-box; font:inherit; font-size:16px; margin:.4rem 0 1rem }
+#todoScheduledPanel details { border:1px solid #d4dfe0; border-radius:8px; padding:0 12px; margin:8px 0; overflow-wrap:anywhere }
+#todoScheduledPanel details[open] { padding-bottom:12px }
+#todoScheduledPanel summary { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center; gap:3px 8px; padding-block:6px; box-sizing:border-box; min-height:44px; cursor:pointer; font-weight:600 }
+#todoScheduledPanel summary::-webkit-details-marker { display:none }
+#todoScheduledPanel summary time { margin-inline-start:auto; text-align:end; font-weight:normal }
+#todoScheduledPanel .scheduled-recipient { grid-column:1 / -1; grid-row:2; min-width:0; font-weight:normal; overflow-wrap:anywhere }
+#todoScheduledPanel summary::after { grid-column:4; grid-row:1; content:""; width:6px; height:6px; flex:none; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg) }
+#todoScheduledPanel details[open] summary::after { transform:rotate(225deg) }
+#todoScheduledPanel details p { white-space:pre-wrap; margin:.5em 0 0 }

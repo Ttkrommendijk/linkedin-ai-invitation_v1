@@ -51,6 +51,10 @@
       if (!['ENRICH_PROFILE','ENRICH_COMPANY_PROFILE','GENERATE_FREE_PROMPT'].includes(type)) throw new Error('This action is not supported with Codex. Use the Prompts tab to generate text or switch to API key.');
       if(type==='GENERATE_FREE_PROMPT') {
         if(!payload.prompt?.trim())throw new Error('Prompt is required.');
+        if ((payload.include_profile ?? payload.includeProfile) && payload.profile) {
+          const resolved = await chrome.runtime.sendMessage({type:'RESOLVE_PROMPT_PROFILE',payload:{profile:payload.profile}});
+          if (resolved?.ok && resolved.profile) payload.profile = resolved.profile;
+        }
         const prompt=payload.prompt+'\n\nUse only the supplied context. Do not invent facts. Return the final message in the text field.\n\n'+root.LEFPrompts.buildPromptContextInput({...payload,paragraphs:true});
         const data=await bridge('enrich',{type,prompt,model,reasoning});
         return {ok:true,data:{...data,text:root.LEFUtils.clampText(data.text,1200,true)}};

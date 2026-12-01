@@ -80,7 +80,7 @@ test('refresh preserves optional consent and ordinary connection does not reques
   assert.equal(teams.scopesFor(base, {}, true), `${base} ${teams.TEAMS_SCOPE}`);
 });
 
-const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+const source = ['./connection.ts', './index.ts'].map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n').replace(/^export \{[^}]*\};$/gm, '');
 function app(additions = {}) {
   let handler;
   const context = vm.createContext({ ...teams, Request, Response, URL, URLSearchParams, TextEncoder, TextDecoder,

@@ -280,7 +280,7 @@
     }
     const emptyOptionEl = document.createElement("option");
     emptyOptionEl.value = "";
-    emptyOptionEl.textContent = "Select campaign";
+    emptyOptionEl.textContent = "Select tag";
     campaignSelectEl.appendChild(emptyOptionEl);
     for (const campaignRow of campaignRows || []) {
       appendCampaignOption(campaignRow);
@@ -296,7 +296,7 @@
     }
     const emptyOptionEl = document.createElement("option");
     emptyOptionEl.value = "";
-    emptyOptionEl.textContent = "Select campaign";
+    emptyOptionEl.textContent = "Select tag";
     companyCampaignSelectEl.appendChild(emptyOptionEl);
     for (const campaignRow of state.knownCampaignRows) {
       const optionEl = buildCampaignOptionElement(campaignRow);
@@ -317,11 +317,11 @@
     }
     const allOptionEl = document.createElement("option");
     allOptionEl.value = "";
-    allOptionEl.textContent = "All campaigns";
+    allOptionEl.textContent = "All tags";
     filterCampaignEl.appendChild(allOptionEl);
     const noCampaignOptionEl = document.createElement("option");
     noCampaignOptionEl.value = "__no_campaign__";
-    noCampaignOptionEl.textContent = "No campaign";
+    noCampaignOptionEl.textContent = "No tag";
     filterCampaignEl.appendChild(noCampaignOptionEl);
     const uniqueRows = Array.from(
       new Map(
@@ -357,7 +357,7 @@
     }
     const allOptionEl = document.createElement("option");
     allOptionEl.value = "";
-    allOptionEl.textContent = "All campaigns";
+    allOptionEl.textContent = "All tags";
     companyCampaignFilterEl.appendChild(allOptionEl);
     const uniqueRows = Array.from(
       new Map(
@@ -437,7 +437,7 @@ colorInputEl.classList.add("form-control");
               }
               await refreshPersonCampaignLinksFn();
               await refreshCompanyPeopleList();
-              setFooterStatus("Campaign color updated.");
+              setFooterStatus("Tag color updated.");
             } catch (e) {
               setFooterStatus(`DB error: ${getErrorMessage(e)}`);
             } finally {
@@ -458,7 +458,7 @@ colorInputEl.classList.add("form-control");
       const chipEl = document.createElement("span");
       chipEl.className = "campaign-chip";
       applyCampaignChipColor(chipEl, campaignColor);
-      chipEl.title = "Click to set campaign color";
+      chipEl.title = "Click to set tag color";
       const nameEl = document.createElement("span");
       nameEl.className = "campaign-chip-name";
       nameEl.textContent = campaignName;
@@ -482,7 +482,7 @@ colorInputEl.classList.add("form-control");
             throw new Error(getErrorMessage(result.error));
           }
           await refreshPersonCampaignLinksFn();
-          setFooterStatus("Campaign link removed.");
+          setFooterStatus("Tag link removed.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -518,7 +518,7 @@ colorInputEl.classList.add("form-control");
         chipEl.style.backgroundColor = campaignColor;
         chipEl.style.color = pickCampaignTextColor(campaignColor);
       }
-      chipEl.title = "Click to set campaign color";
+      chipEl.title = "Click to set tag color";
       const nameEl = document.createElement("span");
       nameEl.className = "campaign-chip-name";
       nameEl.textContent = campaignName;
@@ -553,7 +553,7 @@ colorInputEl.classList.add("form-control");
             ),
           );
           await refreshCompanyPeopleList();
-          setFooterStatus("Campaign link removed from all linked persons.");
+          setFooterStatus("Tag link removed from all linked persons.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -613,7 +613,7 @@ colorInputEl.classList.add("form-control");
           if (typeof onSaved === "function") {
             await onSaved();
           }
-          setFooterStatus("Campaign color updated.");
+          setFooterStatus("Tag color updated.");
         } catch (e) {
           setFooterStatus(`DB error: ${getErrorMessage(e)}`);
         } finally {
@@ -676,7 +676,118 @@ colorInputEl.classList.add("form-control");
       setCampaignSelectValue(selectedBefore);
     }
   }
+  let detailVersion = 0;
+  async function renderJourneys(person, enabled) {
+    const box = document.getElementById("personJourneys");
+    if (!box) return;
+    const version = ++detailVersion;
+    box.replaceChildren();
+    box.hidden = true;
+    if (!person?.id) return;
+    const current = () => version === detailVersion && PopupState.dbInvitationRow?.id === person.id;
+    const fetchRows = async touch => {
+      const res = await requireFn("sendRuntimeMessage")("DB_PERSON_JOURNEYS",{payload:{person_id:person.id,touch}});
+      if (!res.ok) throw Error("Campanhas indisponíveis");
+      return res.data.journeys;
+    };
+    try {
+      const memberships = await fetchRows(null);
+      if (!current() || !memberships.length) return;
+      box.hidden = false;
+      const title = document.createElement("strong");
+      title.textContent = "Campanhas";
+      box.append(title);
+      for (const m of memberships) {
+        const row = document.createElement("div");
+        let state = !enabled ? "Contato automático bloqueado" : !m.active ? "Campanha pausada" : m.reply ? "Respondeu" :
+          m.state === "review" ? "Aguardando revisão" : m.state === "stopped" ? "Encerrado" : "Aguardando planejamento";
+        if (m.touch && enabled) {
+          const date = new Date(m.due);
+          const minutes = Math.ceil((date-Date.now())/60000);
+          const relative = minutes > 0 && minutes <= 120 ? " · em "+minutes+" min" : "";
+          state = (m.authorized ? "Envio programado" : "Prévia · envio desativado")+" · "+
+            (m.channel === "email" ? "E-mail" : "WhatsApp")+" · "+date.toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})+relative;
+          const view = document.createElement("button");
+          view.type = "button";
+          view.textContent = "Ver mensagem";
+          view.className = "btn-small-secondary";
+          const body = document.createElement("p");
+          body.style.whiteSpace = "pre-wrap";
+          body.hidden = true;
+          view.onclick = async () => {
+            if (!body.hidden) { body.hidden=true; return; }
+            try {
+              const message = await fetchRows(m.touch);
+              if (!current()) return;
+              body.textContent = message?.body ? (message.subject ? message.subject+"\n\n" : "") : "Mensagem indisponível";
+              if (message?.body) {
+                const parts = m.channel === "email" ? message.body.split(/\*\*([^*\r\n]+)\*\*/g) : [message.body];
+                parts.forEach((part,i) => {
+                  if (i % 2) {
+                    const strong = document.createElement("strong");
+                    strong.textContent = part;
+                    body.append(strong);
+                  } else body.append(part);
+                });
+              }
+            } catch { body.textContent = "Mensagem indisponível"; }
+            body.hidden = false;
+          };
+          row.append(view,body);
+        }
+        row.prepend(document.createTextNode(m.name+" · "+state+" "));
+        box.append(row);
+      }
+    } catch {
+      if (current()) {box.hidden=false;box.textContent="Não foi possível carregar as campanhas.";}
+    }
+  }
+  let exclusionRequest = 0;
+  async function refreshOutreachExclusion() {
+    const request = ++exclusionRequest;
+    const person = PopupState.dbInvitationRow;
+    const box = document.getElementById("outreachExclusion");
+    if (!box) return;
+    box.hidden = !person?.id;
+    if (box.hidden) { void renderJourneys(null); return; }
+    void renderJourneys(null);
+    const button = document.getElementById("excludeFromOutreach");
+    const status = document.getElementById("outreachExclusionStatus");
+    const current = () => request === exclusionRequest && PopupState.dbInvitationRow?.id === person.id;
+    const label = document.getElementById("outreachSwitchLabel");
+    let enabled = null;
+    async function load(next) {
+      if (!current()) return;
+      button.disabled = true;
+      if (enabled === null) label.textContent = "Automatic outreach";
+      status.textContent = next === null ? "Checking..." : "Saving...";
+      try {
+        const result = await requireFn("sendRuntimeMessage")("DB_CONTACT_CAMPAIGN_EXCLUSION", {
+          payload: { person_id: person.id, enabled: next },
+        });
+        if (!current()) return;
+        const row = result.data?.exclusion;
+        if (!result.ok || row?.person_id !== person.id || typeof row.enabled !== "boolean") throw Error();
+        enabled = row.enabled;
+        void renderJourneys(person,enabled);
+        button.setAttribute("aria-checked", String(enabled));
+        label.textContent = enabled ? "Automatic outreach on" : "Automatic outreach off";
+        status.textContent = row.locked ? row.reason : "";
+        button.disabled = row.locked;
+      } catch {
+        if (!current()) return;
+        enabled = null;
+        label.textContent = "Check outreach status";
+        status.textContent = "Could not confirm the setting. Click to refresh.";
+        button.disabled = false;
+      }
+    }
+    button.setAttribute("aria-checked", "false");
+    button.onclick = () => { if (!button.disabled) void load(enabled === null ? null : !enabled); };
+    await load(null);
+  }
   function refreshPersonCampaignLinks() {
+    void refreshOutreachExclusion();
     return (async () => {
       const sendRuntimeMessage = requireFn("sendRuntimeMessage");
       setLinkedPersonCampaignRows([]);
@@ -740,7 +851,7 @@ colorInputEl.classList.add("form-control");
     await saveLastActiveCampaign(normalizedCampaignId);
     if (!normalizedCampaignId) return;
     await linkCampaignToCurrentPerson(normalizedCampaignId);
-    setFooterStatus("Campaign linked.");
+    setFooterStatus("Tag linked.");
   }
   async function renameSelectedCampaign(campaignName) {
     const sendRuntimeMessage = requireFn("sendRuntimeMessage");
@@ -748,8 +859,8 @@ colorInputEl.classList.add("form-control");
       getErrorMessageFromUtils || requireFn("getErrorMessage");
     const campaignId = String(campaignSelectEl?.value || "").trim();
     const nextName = normalizeCampaignValue(campaignName);
-    if (!campaignId) throw new Error("Select a campaign first.");
-    if (!nextName) throw new Error("Campaign name is required.");
+    if (!campaignId) throw new Error("Select a tag first.");
+    if (!nextName) throw new Error("Tag name is required.");
     const result = await sendRuntimeMessage("DB_UPDATE_CAMPAIGN", {
       payload: { campaign_id: campaignId, campaign_name: nextName },
     });
@@ -855,10 +966,10 @@ colorInputEl.classList.add("form-control");
           ),
         );
         await refreshCompanyPeopleList();
-        setFooterStatus("Campaign linked to all persons.");
+        setFooterStatus("Tag linked to all persons.");
       } else {
         await handleCampaignSelection(normalizedCampaignId);
-        setFooterStatus("Campaign linked.");
+        setFooterStatus("Tag linked.");
       }
       closeCampaignCombo(scope);
     } catch (e) {
@@ -926,7 +1037,7 @@ colorInputEl.classList.add("form-control");
       });
       if (!result.ok) throw new Error(getErrorMessage(result.error));
       await refreshCampaignUiAfterMutation(scope);
-      setFooterStatus("Campaign renamed.");
+      setFooterStatus("Tag renamed.");
     } catch (e) {
       setFooterStatus(`DB error: ${getErrorMessage(e)}`);
     } finally {
@@ -949,7 +1060,7 @@ colorInputEl.classList.add("form-control");
       });
       if (!result.ok) throw new Error(getErrorMessage(result.error));
       await refreshCampaignUiAfterMutation(scope);
-      setFooterStatus("Campaign archived.");
+      setFooterStatus("Tag archived.");
     } catch (e) {
       setFooterStatus(`DB error: ${getErrorMessage(e)}`);
     } finally {
@@ -966,16 +1077,16 @@ inputEl.classList.add("form-control");
     inputEl.type = "text";
     inputEl.className = "campaign-combo-edit-input";
     inputEl.value = row.campaign_name;
-    inputEl.setAttribute("aria-label", "Campaign name");
+    inputEl.setAttribute("aria-label", "Tag name");
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "campaign-combo-icon-btn campaign-combo-save";
-    saveBtn.textContent = "✓";
-    saveBtn.title = "Save campaign name";
+    saveBtn.textContent = "\u2713";
+    saveBtn.title = "Save tag name";
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "campaign-combo-icon-btn";
-    cancelBtn.textContent = "×";
+    cancelBtn.textContent = "\u00d7";
     cancelBtn.title = "Cancel edit";
     const save = () =>
       updateCampaignNameFromCombo(scope, row.campaign_id, inputEl.value);
@@ -1018,7 +1129,7 @@ inputEl.classList.add("form-control");
     if (!rows.length && hasExactCampaignName(searchText)) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "campaign-combo-empty";
-      emptyEl.textContent = "No available campaigns.";
+      emptyEl.textContent = "No available tags.";
       listEl.appendChild(emptyEl);
     }
     for (const row of rows) {
@@ -1035,8 +1146,8 @@ inputEl.classList.add("form-control");
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "campaign-combo-icon-btn";
-      editBtn.textContent = "✎";
-      editBtn.title = "Edit campaign name";
+      editBtn.textContent = "\u270e";
+      editBtn.title = "Edit tag name";
       editBtn.setAttribute("aria-label", `Edit ${row.campaign_name}`);
       editBtn.addEventListener("click", (event) => {
         event.preventDefault();
@@ -1047,8 +1158,8 @@ inputEl.classList.add("form-control");
       const archiveBtn = document.createElement("button");
       archiveBtn.type = "button";
       archiveBtn.className = "campaign-combo-icon-btn campaign-combo-archive";
-      archiveBtn.textContent = "🗑";
-      archiveBtn.title = "Archive campaign";
+      archiveBtn.textContent = "\u{1f5d1}\ufe0e";
+      archiveBtn.title = "Archive tag";
       archiveBtn.setAttribute("aria-label", `Archive ${row.campaign_name}`);
       archiveBtn.addEventListener("click", (event) => {
         event.preventDefault();
@@ -1210,7 +1321,7 @@ inputEl.classList.add("form-control");
       try {
         await renameSelectedCampaign(renameCampaignNameEl?.value || "");
         setRenameCampaignRowVisible(false);
-        setFooterStatus("Campaign renamed.");
+        setFooterStatus("Tag renamed.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {
@@ -1240,7 +1351,7 @@ inputEl.classList.add("form-control");
           ),
         );
         await refreshCompanyPeopleList();
-        setFooterStatus("Campaign linked to all persons.");
+        setFooterStatus("Tag linked to all persons.");
         companyCampaignSelectEl.value = "";
         updateCompanyRenameCampaignButtonState();
       } catch (e) {
@@ -1275,7 +1386,7 @@ inputEl.classList.add("form-control");
         }
         await loadCampaignOptions({ keepSelected: true });
         setCompanyNewCampaignRowVisible(false);
-        setFooterStatus("Campaign created.");
+        setFooterStatus("Tag created.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {
@@ -1321,7 +1432,7 @@ inputEl.classList.add("form-control");
         companyCampaignSelectEl.value = campaignId;
         updateCompanyRenameCampaignButtonState();
         await refreshCompanyPeopleList();
-        setFooterStatus("Campaign renamed.");
+        setFooterStatus("Tag renamed.");
       } catch (e) {
         setFooterStatus(`DB error: ${getErrorMessage(e)}`);
       } finally {

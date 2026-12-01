@@ -1,4 +1,4 @@
-﻿"""Offline GUI verification in Chromium with the real unpacked extension."""
+"""Offline GUI verification in Chromium with the real unpacked extension."""
 import json
 import os
 import tempfile
@@ -179,6 +179,52 @@ with tempfile.TemporaryDirectory(prefix='lef-gui-') as profile_dir, sync_playwri
     assert page.locator('#limit-window').is_disabled()
     assert page.locator('#clear-hold').is_disabled()
     assert frame.locator('#execution-settings').count()==0, 'Executable settings leaked into popup'
+    state['running']=False
+    page.evaluate('s=>lefRender(s)',state)
+    page.locator('[data-node="messages"]').click()
+    assert page.evaluate('lefCommands.at(-1).node')=='messages'
+    state['node']='messages'
+    state['message_config']={'prompt':'Use profile facts','strategy':'Offer a conversation','language':'Portuguese'}
+    message_url='https://www.linkedin.com/in/message-fixture/'
+    state['rows']=[{'url':message_url,'position':0,'step':'message_chat','outcome':'dry_run','error':'','send_attempted':False,'confirmed':False}]
+    state['drafts']={message_url:{'text':'Hello person,\n\nWould you like to talk?'}}
+    page.evaluate('s=>lefRender(s)',state)
+    assert page.locator('#message-node').is_visible()
+    assert page.locator('#node-prompt').input_value()=='Use profile facts'
+    page.locator('#node-prompt').fill('Personalize this saved prompt')
+    page.locator('#message-node-form button[type="submit"]').click()
+    assert page.evaluate('lefCommands.at(-1).config.prompt')=='Personalize this saved prompt'
+    page.locator('[data-view="results"]').click()
+    assert page.locator('#results .message-draft').inner_text()==state['drafts'][message_url]['text']
+    page.locator('#dry').uncheck()
+    assert page.locator('#start').is_enabled()
+    page.locator('#start').click()
+    assert page.evaluate('lefCommands.at(-1).batch') is True
+    state['batch_request']={'nonce':'message-review','urls':[message_url],'drafts':{message_url:state['drafts'][message_url]['text']}}
+    page.evaluate('s=>lefRender(s)',state)
+    assert page.locator('#batch-dialog').is_visible()
+    assert 'exact messages' in page.locator('#batch-title').inner_text()
+    assert state['drafts'][message_url]['text'] in page.locator('#batch-recipients').inner_text()
+    page.screenshot(path=str(output/'message-node-review.png'),full_page=True)
+    page.locator('#cancel_batch').click()
+    assert page.evaluate('lefCommands.at(-1).action')=='pause'
+    assert frame.locator('#message-node').count()==0
+    state.update(running=True,can_force_start=True)
+    state['schedule']['hold']=''
+    page.evaluate('s=>lefRender(s)',state)
+    page.locator('#force_start').click()
+    assert page.evaluate('lefCommands.at(-1).action')=='force_start'
+    state['can_force_start']=False
+    page.evaluate('s=>lefRender(s)',state)
+    assert page.locator('#force_start').is_hidden()
+    state.update(running=False,batch_request=None)
+    state['rows'][0].update(send_attempted=True,outcome='ambiguous')
+    page.evaluate('s=>lefRender(s)',state)
+    page.get_by_role('button',name='Verify sent message',exact=True).click()
+    assert page.evaluate('lefCommands.at(-1)')=={'action':'verify_message','url':message_url,'dry':False}
+    state['running']=True
+    page.evaluate('s=>lefRender(s)',state)
+    assert page.get_by_role('button',name='Verify sent message',exact=True).is_disabled()
     assert not errors,errors
     (output/'result.json').write_text(json.dumps({'passed':True,'page_errors':errors,'checks':['Persons-only embed','settings/API key/login','ordered journal table','outcome distinction','safe labels','filters','running controls','pause command','Persons drag and saved width','results drag/keyboard and saved width']},indent=2))
     context.close()

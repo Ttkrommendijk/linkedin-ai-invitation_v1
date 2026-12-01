@@ -1,4 +1,8 @@
-# LEF browser extension
+# LEF browser extension and CRM web app
+
+The CRM is available as a web app on desktop and mobile. Sign in with your CRM account to look up people and companies, manage tags, and open a person's notes and reminders. [Open the CRM web app](https://crm.lef.tec.br)
+
+[Campaign outreach and WhatsApp monitoring](docs/campaign-and-whatsapp-operations.md) covers daily operation, CRM notes, outage recovery and the two near-term scaling recommendations.
 
 CRM email setup and deployment status: [Resend integration](docs/crm-email-resend.md).
 
@@ -18,7 +22,7 @@ For now, this repository remains separate from `D:\development\Personal assistan
 - `Personal assistant` holds the brownfield ecosystem baseline, architecture documentation, and ADRs;
 - existing Supabase, RPC, browser-message, and user-facing behavioral contracts must be preserved;
 - new GUI work should integrate with existing domain owners instead of silently duplicating domain logic;
-- a web-based client may be considered later, but no web migration is currently authorized.
+- the deployed CRM web app lives in `web-crm/` alongside the browser extension, as documented in ADR 0027.
 
 The governing decision is `D:\development\Personal assistant\docs\adr\0001-browser-extension-remains-current-client.md`.
 
