@@ -7,6 +7,7 @@ import makeWASocket, {
   initAuthCreds,
   proto,
   DisconnectReason,
+  fetchLatestWaWebVersion,
   normalizeMessageContent,
   jidNormalizedUser,
 } from "@whiskeysockets/baileys";
@@ -124,7 +125,11 @@ if (personal && !creds.account) {
     if (!pairing) await new Promise(resolve => setTimeout(resolve,4000));
   }
 }
+// Negotiate with the current web build. The library falls back to its bundled
+// version if WhatsApp's version endpoint is temporarily unavailable.
+const { version } = await fetchLatestWaWebVersion({signal: AbortSignal.timeout(10000)});
 const sock = makeWASocket({
+  version,
   auth,
   ...(personal ? {browser:["Ubuntu","Chrome","22.04"]} : {}),
   markOnlineOnConnect: false,
