@@ -3,7 +3,10 @@ import { phone, limits, workTime, gmailAddressSQL, liveDeliveryEnabled } from ".
 import { reservationPlanner } from "./slots.js";
 import { decide, chooseCandidate, repeatsPitch } from "./agent.js";
 
+const staleBridgeSQL = `not exists(select from lef_journey.bridge_sync where owner_id=$1 and synced>now()-interval '1 minute')`;
+const hasWhatsAppHistorySQL = person => `exists(select from lef_journey.touch w where w.person=${person} and w.channel='whatsapp' and w.claimed is not null)`;
 const contextSQL = `select m.*,j.owner_id,j.campaign_id,j.active,j.brief,j.max_attempts,j.email_max,j.whatsapp_max,j.min_days,
+ (j.authorized_at is not null and ${staleBridgeSQL}) bridge_offline, ${hasWhatsAppHistorySQL("m.person")} whatsapp_history,
  j.authorized_at,p.full_name,p.email,(${gmailAddressSQL}) as gmail,lef_journey.whatsapp_phone(p.phone) as phone,p.headline,p.company,p.language,p.comments,p.accepted,p.message,p.first_message,
  exists(select 1 from lef_journey.exclusion x where x.owner_id=j.owner_id and x.person=m.person) and not lef_journey.email_available(j.id,m.person,p.email) excluded,
  not lef_journey.email_available(j.id,m.person,p.email) suppressed,
@@ -109,6 +112,15 @@ export async function reviewReply() {
 }
 const openStates = "('queued','dispatching','uncertain')";
 const campaignBusyStates = "('queued','dispatching')";
+
+async function releaseOfflineDrafts(db) {
+  // A queued draft is safe to replace. Never change claimed or uncertain sends.
+  await db.query(`update lef_journey.touch t set state='cancelled',
+    reason='Aguardando sincronização do WhatsApp antes de preparar outro envio.'
+    from lef_journey.campaign j where j.id=t.journey and j.owner_id=$1
+    and j.active and j.authorized_at is not null and t.state='queued' and t.claimed is null
+    and ${staleBridgeSQL} and (t.channel='whatsapp' or ${hasWhatsAppHistorySQL("t.person")})`, [owner()]);
+}
 export async function shortlists(db, skipBusy = false) {
   const policy = await sendingPolicy(db);
   return rows(db,`with todays_sends as (
@@ -135,11 +147,12 @@ export async function shortlists(db, skipBusy = false) {
     and (j.max_attempts is null or prior.n<j.max_attempts)
     and (($4 and coalesce(j.email_max,20)>prior.emails and not (${gmailAddressSQL}) and trim(p.email) ~ '^[^[:space:]@,;<>]+@[^[:space:]@,;<>]+[.][^[:space:]@,;<>]+$'
       and lef_journey.email_available(j.id,p.id,p.email))
-      or ($5 and coalesce(j.whatsapp_max,20)>prior.whatsapps and lef_journey.whatsapp_phone(p.phone) is not null
+      or ($5 and (j.authorized_at is null or not (${staleBridgeSQL})) and coalesce(j.whatsapp_max,20)>prior.whatsapps and lef_journey.whatsapp_phone(p.phone) is not null
         and not lef_journey.requires_first_email(j.id,p.id)
     and not exists(select from public.crm_email_suppressions where owner_user_id=j.owner_id and email=lower(trim(p.email)) and reason='unsubscribe')
     and not exists(select from lef_journey.exclusion where owner_id=j.owner_id and person=m.person)))
     and not exists(select from lef_journey.touch where person=m.person and state in ${openStates})
+    and not (j.authorized_at is not null and ${staleBridgeSQL} and ${hasWhatsAppHistorySQL("m.person")})
     and not exists(select from lef_journey.touch where person=m.person and sent>now()-j.min_days*interval '1 day')
     and (not $2 or not exists(select from lef_journey.touch where journey=j.id and state in ${campaignBusyStates}))
     ), ranked as (
@@ -150,7 +163,10 @@ export async function shortlists(db, skipBusy = false) {
     [owner(),skipBusy,policy.zone,policy.email>0,policy.whatsapp>0]);
 }
 export async function plan() {
-  const candidates = await locked(db => shortlists(db,true));
+  const candidates = await locked(async db => {
+    if (liveDeliveryEnabled()) await releaseOfflineDrafts(db);
+    return shortlists(db,true);
+  });
   if (!candidates.length) return;
   const first = candidates[0];
   const group = candidates.filter(c => c.journey === first.journey);
@@ -194,7 +210,8 @@ export async function plan() {
   });
   if (!item) return;
   const { c, stamp } = item,
-    allowed = eligible(c).filter(channel => item.policy[channel] > 0);
+    allowed = eligible(c).filter(channel => item.policy[channel] > 0 &&
+      !(c.bridge_offline && (channel === "whatsapp" || c.whatsapp_history)));
   if (!allowed.length && eligible(c).length) return;
   const d = allowed.length
     ? await decide(
@@ -240,6 +257,7 @@ export async function plan() {
       return;
     if (allowed.includes(d.action)) {
       if (!eligible(fresh).includes(d.action)) return;
+      if (fresh.bridge_offline && (d.action === "whatsapp" || fresh.whatsapp_history)) return;
       const earliest = new Date(Date.now() + d.days * 86400000);
       const reserve = await reservationPlanner(db, await sendingPolicy(db), true);
       const due = reserve(d.action, c.person, earliest);
@@ -332,16 +350,8 @@ export async function claim(channel) {
       [owner()],
     );
     if (!mail) return null;
-    const staleWA = await one(
-      db,
-      `select 1 where exists(select 1 from lef_journey.touch where person=$1 and channel='whatsapp' and claimed is not null)
-      and not exists(select 1 from lef_journey.bridge_sync where owner_id=$2 and synced>now()-interval '1 minute')`,
-      [t.person, owner()],
-    );
-    if (staleWA) {
-      await reschedule(new Date(Date.now() + 2 * 60000));
-      return null;
-    }
+    await releaseOfflineDrafts(db);
+    if (!await one(db,"select 1 from lef_journey.touch where id=$1 and state='queued'",[t.id])) return null;
     const usage = await one(
       db,
       `select count(*)::int n,count(*) filter(where t.channel=$2)::int per_channel,

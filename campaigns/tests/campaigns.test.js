@@ -397,6 +397,27 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   assert.equal((await q("select count(*)::int n from lef_journey.touch where state='queued'")).n,1);
   await assert.rejects(db.query(`insert into lef_journey.touch(journey,person,channel,destination,subject,body,reason,due)
     values($1,$2,'email','candidate@example.org','Test','Test','Test',now())`,[jid,anotherPerson]),/touch_open_campaign/);
+  // An offline bridge must not let a future draft monopolize the only campaign slot.
+  const previousWA = (await db.query(`insert into lef_journey.touch
+    (journey,person,channel,destination,subject,body,reason,due,state,claimed,sent)
+    values($1,$2,'whatsapp','5511999999999','','Old message','Test',now(),'sent',now()-interval '4 days',now()-interval '4 days') returning id`,[jid,pid])).rows[0].id;
+  await db.exec("reset role");
+  await db.query("delete from lef_journey.bridge_sync where owner_id=$1",[oid]);
+  await db.query("update lef_journey.member set due=now() where person=$1",[pid]);
+  await db.query("update lef_journey.touch set due=now()+interval '1 day' where id=$1",[touch.id]);
+  await db.exec("set role lef_campaign_runtime");
+  await plan();
+  assert.equal((await q("select person from lef_journey.touch where state='queued'")).person,anotherPerson);
+  assert.equal((await db.query("select state from lef_journey.touch where id=$1",[touch.id])).rows[0].state,"cancelled");
+  assert.ok(!(await shortlists(db)).some(row => row.person===pid));
+  await plan();
+  assert.equal((await q("select count(*)::int n from lef_journey.touch where state='queued'")).n,1);
+  await db.query("insert into lef_journey.bridge_sync values($1,now())",[oid]);
+  assert.ok((await shortlists(db)).some(row => row.person===pid));
+  await db.exec("reset role");
+  await db.query("delete from lef_journey.touch where id=$1 or person=$2",[previousWA,anotherPerson]);
+  await db.query("update lef_journey.member set due=now() where person=$1",[anotherPerson]);
+  await db.exec("set role lef_campaign_runtime");
   await db.query("update lef_journey.touch set state='uncertain' where id=$1",[touch.id]);
   await plan();
   assert.equal((await q("select person from lef_journey.touch where state='queued'")).person, anotherPerson);
