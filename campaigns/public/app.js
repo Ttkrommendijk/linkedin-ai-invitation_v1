@@ -1,3 +1,5 @@
+import { setupAttribution } from "./attribution.js";
+
 const el = (id) => document.getElementById(id);
 const messageView = el("message-view");
 let messagePageY = 0;
@@ -31,14 +33,14 @@ for (const [index, tab] of tabs.entries()) {
     tabs[target].focus();
   };
 }
-async function api(name, data = {}) {
+async function api(name, data = {}, method = "POST") {
   const r = await fetch("/api/" + name, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + token,
     },
-    body: JSON.stringify(data),
+    ...(method === "GET" ? {} : { body: JSON.stringify(data) }),
   });
   const value = await r.json();
   if (!r.ok) throw Error(value.error);
@@ -382,14 +384,38 @@ async function block(person) {
   el("people").replaceChildren();
   await refresh();
 }
+const attribution = setupAttribution({ el, api, run, node, button });
+const areas = [
+  { nav: el("outreach-nav"), element: el("outreach-area"), refresh },
+  { nav: el("attribution-nav"), element: el("attribution-area"), refresh: attribution.refresh },
+];
+async function showArea() {
+  const selected = location.pathname === "/atribuicao" ? areas[1] : areas[0];
+  for (const area of areas) {
+    area.element.hidden = area !== selected;
+    if (area === selected) area.nav.setAttribute("aria-current", "page");
+    else area.nav.removeAttribute("aria-current");
+  }
+  el("mode").hidden = selected !== areas[0];
+  await selected.refresh();
+}
+for (const area of areas) {
+  area.nav.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (location.pathname !== area.nav.pathname) history.pushState(null, "", area.nav.pathname);
+    run(showArea)();
+  });
+}
+window.addEventListener("popstate", () => { if (token) run(showArea)(); });
 el("login").onsubmit = run(async () => {
   const form = el("login");
   token = (await api("login", Object.fromEntries(new FormData(form)))).token;
   form.reset();
-  await refresh();
   form.hidden = true;
   el("panel").hidden = false;
   el("logout").hidden = false;
+  await showArea();
 });
 el("logout").onclick = () => location.reload();
 el("campaign").onchange = render;

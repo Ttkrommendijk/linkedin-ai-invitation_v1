@@ -79,6 +79,47 @@ p {
 #mode {
   font-weight: 600;
 }
+.campaign-areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1.3rem;
+  border-bottom: 1px solid #9daea6;
+  margin-bottom: 1.15rem;
+}
+.campaign-areas a {
+  padding: .6rem 0;
+  color: #174f42;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+.campaign-areas a[aria-current="page"] {
+  border-bottom-color: #174f42;
+  font-weight: 650;
+}
+.attribution-heading, .attribution-toolbar, .attribution-link-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+}
+.attribution-heading h2, .attribution-link h3 { margin: 0; }
+.attribution-button-row { display: flex; flex-wrap: wrap; gap: .4rem; }
+.attribution-link {
+  background: #fff;
+  border: 1px solid #d4ddd7;
+  border-radius: 8px;
+  margin-bottom: .65rem;
+  padding: .9rem 1rem;
+}
+.attribution-link p, #link-edit-context, #link-edit-utm { margin: .45rem 0; }
+#attribution-area details { margin: 1rem 0; }
+#attribution-area fieldset { min-width: 0; border: 1px solid #d4ddd7; border-radius: 4px; }
+#attribution-area .pair > label { min-width: 0; }
+#attribution-area a { color: #174f42; }
+#link-preview { display: inline-block; margin-right: .8rem; }
+.attribution-check { display: flex; align-items: center; }
+.secondary-button { background: #fff; color: #174f42; }
 @media (max-width: 480px) {
   main {
     margin: 0.5rem auto;
