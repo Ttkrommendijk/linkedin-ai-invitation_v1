@@ -1,4 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import {
+  applyBatchItem,
+  batchToolEnabled,
+  batchUpdateRemindersTool,
+  readRequestJson,
+  runBatch,
+} from "../_shared/lef-mcp-batch.ts";
 
 const PROJECT_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -612,9 +619,7 @@ async function updateDeal(args: any, userId: string) {
   return { deal: rows[0], updated_fields: Object.keys(patch) };
 }
 
-async function updateReminder(args: any, userId: string) {
-  requireConfirmation(args);
-  const reminder = await ownReminder(userId, args?.reminder_id);
+function prepareReminderUpdate(args: any) {
   const patch: any = {};
   if (hasOwn(args, "title")) patch.title = boundedText(args.title, "title", 300, true);
   if (hasOwn(args, "details")) patch.details = boundedText(args.details, "details", 5000);
@@ -625,16 +630,23 @@ async function updateReminder(args: any, userId: string) {
     if (args.priority_override !== null && !["low","normal","high","urgent"].includes(args.priority_override)) throw new Error("priority_override is unsupported");
     patch.priority_override = args.priority_override;
   }
-  if (args?.contact_id) patch.contact_id = (await validateCrmLinks(userId, { contact_id: args.contact_id })).contactId;
-  if (args?.company_id) patch.company_id = (await validateCrmLinks(userId, { company_id: args.company_id })).companyId;
-  if (args?.deal_id) patch.deal_id = (await validateCrmLinks(userId, { deal_id: args.deal_id })).dealId;
+  if (args?.contact_id) patch.contact_id = uuid(args.contact_id, "contact_id");
+  if (args?.company_id) patch.company_id = uuid(args.company_id, "company_id");
+  if (args?.deal_id) patch.deal_id = uuid(args.deal_id, "deal_id");
   if (!Object.keys(patch).length) throw new Error("no supported fields were provided");
-  const rows = await db(`crm_reminders?id=eq.${reminder.id}&owner_user_id=eq.${userId}`, { method: "PATCH", headers: { prefer: "return=representation" }, body: JSON.stringify(patch) });
-  if (!rows[0]) throw new Error("reminder was not updated");
-  await event(userId, reminder.id, "updated", { updated_fields: Object.keys(patch) });
-  return { reminder: rows[0], updated_fields: Object.keys(patch) };
+  return patch;
 }
 
+async function updateReminder(args: any, userId: string) {
+  requireConfirmation(args);
+  const reminderId = uuid(args?.reminder_id, "reminder_id");
+  const patch = prepareReminderUpdate(args);
+  const result = await db("rpc/lef_update_reminder_with_event", {
+    method: "POST", body: JSON.stringify({ p_owner: userId, p_target: reminderId, p_data: patch, p_fields: Object.keys(patch) }),
+  });
+  if (result?.message) throw new Error(result.message);
+  return result;
+}
 
 const allTools = [
 
@@ -667,9 +679,10 @@ const allTools = [
   { name: "complete_reminder", description: "Complete one exact reminder after explicit user confirmation.", inputSchema: { type: "object", required: ["reminder_id","confirmed"], properties: { reminder_id: { type: "string", format: "uuid" }, confirmed: { type: "boolean", const: true }, reason: { type: "string" } } } },
   { name: "cancel_reminder", description: "Cancel one exact reminder after explicit user confirmation.", inputSchema: { type: "object", required: ["reminder_id","confirmed"], properties: { reminder_id: { type: "string", format: "uuid" }, confirmed: { type: "boolean", const: true }, reason: { type: "string" } } } },
   { name: "reopen_reminder", description: "Reopen one completed or cancelled reminder after explicit user confirmation.", inputSchema: { type: "object", required: ["reminder_id","confirmed"], properties: { reminder_id: { type: "string", format: "uuid" }, confirmed: { type: "boolean", const: true }, reason: { type: "string" } } } },
+  batchUpdateRemindersTool,
 ];
 
-const allowedToolNames = new Set(["update_reminder","create_reminder","list_reminders","list_reminders_for_review","assess_reminder","record_reminder_review","snooze_reminder","complete_reminder","cancel_reminder","reopen_reminder"]);
+const allowedToolNames = new Set(["update_reminder","create_reminder","list_reminders","list_reminders_for_review","assess_reminder","record_reminder_review","snooze_reminder","complete_reminder","cancel_reminder","reopen_reminder","batch_update_reminders"]);
 const tools = allTools.filter((tool) => allowedToolNames.has(tool.name));
 
 async function callTool(name: string, args: any, user: any) {
@@ -708,14 +721,25 @@ Deno.serve(async (req: Request) => {
   const user = await authenticate(req);
   if (!user) return oauthChallenge();
   let body: any;
-  try { body = await req.json(); } catch { return rpcError(null, -32700, "Parse error"); }
+  let byteLength: number;
+  try { ({ body, byteLength } = await readRequestJson(req)); } catch { return rpcError(null, -32700, "Parse error"); }
   const { id, method, params } = body || {};
   if (method === "initialize") return rpcResult(id, { protocolVersion: params?.protocolVersion || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "lef-reminders", version: "1.0.0" } });
   if (method === "notifications/initialized") return new Response(null, { status: 202, headers: cors });
   if (method === "ping") return rpcResult(id, {});
-  if (method === "tools/list") return rpcResult(id, { tools });
+  if (method === "tools/list") return rpcResult(id, { tools: tools.filter((tool) => batchToolEnabled(tool.name)) });
   if (method === "tools/call") {
-    try { return rpcResult(id, toolText(await callTool(params?.name, params?.arguments || {}, user))); }
+    try {
+      if (params?.name === batchUpdateRemindersTool.name && batchToolEnabled(params.name)) {
+        return rpcResult(id, await runBatch({
+          args: params.arguments, byteLength, tool: batchUpdateRemindersTool, targetField: "reminder_id",
+          prepare: prepareReminderUpdate,
+          apply: (key, target, version, data, timeout) =>
+            applyBatchItem(PROJECT_URL, SERVICE_KEY, user.id, "update_reminder", key, target, version, data, timeout),
+        }));
+      }
+      return rpcResult(id, toolText(await callTool(params?.name, params?.arguments || {}, user)));
+    }
     catch (error) { return rpcResult(id, toolText({ error: error instanceof Error ? error.message : String(error) }, true)); }
   }
   return rpcError(id ?? null, -32601, "Method not found");

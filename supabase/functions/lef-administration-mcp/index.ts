@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { LEF_ADMIN_WORKSPACE_ID, ownedAdministrationWorkspacePath } from "../_shared/lef-administration-workspace.ts";
 import { zipSync, strToU8 } from "npm:fflate@0.8.2";
 import { extractText, getDocumentProxy } from "npm:unpdf@1.8.1";
 import { creditCardSummary, parseCoraCreditCardText, type ParsedCoraCreditCardStatement } from "./cora-credit-card.ts";
@@ -11,7 +12,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const TENANT_ID = Deno.env.get("MS_TENANT_ID")!;
 const CLIENT_ID = Deno.env.get("MS_CLIENT_ID")!;
 const CLIENT_SECRET = Deno.env.get("MS_CLIENT_SECRET")!;
-const WORKSPACE_ID = "88915f72-302b-4383-80af-b16f41a84cb6";
+const WORKSPACE_ID = LEF_ADMIN_WORKSPACE_ID;
 const MCP_URL = `${PROJECT_URL}/functions/v1/lef-administration-mcp`;
 const AUTH_SERVER = `${PROJECT_URL}/auth/v1`;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -85,7 +86,7 @@ async function authenticate(req: Request) {
   });
   if (!response.ok) return null;
   const user = await response.json();
-  const rows = await db(`admin_workspaces?id=eq.${WORKSPACE_ID}&owner_user_id=eq.${user.id}&select=id,name,sharepoint_drive_id`);
+  const rows = await db(ownedAdministrationWorkspacePath(user.id, "id,name,sharepoint_drive_id"));
   if (!rows?.length) return null;
   return { id: user.id as string, email: user.email as string, workspace: rows[0] };
 }

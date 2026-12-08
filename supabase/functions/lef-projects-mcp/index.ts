@@ -1,4 +1,12 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import {
+  applyBatchItem,
+  batchCreateProjectActionsTool,
+  batchToolEnabled,
+  batchUpdateProjectActionsTool,
+  readRequestJson,
+  runBatch,
+} from "../_shared/lef-mcp-batch.ts";
 
 const PROJECT_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -191,21 +199,22 @@ async function createAction(args: any, userId: string) {
   confirmation(args);
   if (args.due_at && args.due_on) throw new Error("due_at and due_on are mutually exclusive");
   const project = await ownItem(userId, args.project_id, "project");
-  const body = {
-    owner_user_id: userId,
-    project_id: project.id,
+  const body = { ...prepareActionCreation(args), owner_user_id: userId, project_id: project.id };
+  const rows = await db("project_actions?select=*", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(body) });
+  return { action: rows[0], reminder_created: Boolean(rows[0]?.reminder_id) };
+}
+
+function prepareActionCreation(args: any) {
+  return {
+    project_id: uuid(args.project_id, "project_item_id"),
     title: text(args.title, "title", 500, true),
     details: text(args.details, "details", 10000),
     due_at: timestamp(args.due_at, "due_at"),
     due_on: calendarDate(args.due_on, "due_on"),
   };
-  const rows = await db("project_actions?select=*", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(body) });
-  return { action: rows[0], reminder_created: Boolean(rows[0]?.reminder_id) };
 }
 
-async function updateAction(args: any, userId: string) {
-  confirmation(args);
-  const action = await ownAction(userId, args.action_id);
+function prepareActionUpdate(args: any) {
   const update: Record<string, unknown> = {};
   if (Object.hasOwn(args, "title")) update.title = text(args.title, "title", 500, true);
   if (Object.hasOwn(args, "details")) update.details = text(args.details, "details", 10000);
@@ -213,8 +222,16 @@ async function updateAction(args: any, userId: string) {
   if (Object.hasOwn(args, "due_on")) { update.due_on = calendarDate(args.due_on, "due_on"); if (update.due_on) update.due_at = null; }
   if (update.due_at && update.due_on) throw new Error("due_at and due_on are mutually exclusive");
   if (Object.hasOwn(args, "status")) update.status = oneOf(args.status, "status", ["open", "completed", "cancelled"]);
-  if (Object.hasOwn(args, "project_id")) update.project_id = (await ownItem(userId, args.project_id, "project")).id;
+  if (Object.hasOwn(args, "project_id")) update.project_id = uuid(args.project_id, "project_item_id");
   if (!Object.keys(update).length) throw new Error("no supported changes were supplied");
+  return update;
+}
+
+async function updateAction(args: any, userId: string) {
+  confirmation(args);
+  const action = await ownAction(userId, args.action_id);
+  const update = prepareActionUpdate(args);
+  if (update.project_id) update.project_id = (await ownItem(userId, update.project_id, "project")).id;
   const rows = await db(`project_actions?id=eq.${action.id}&owner_user_id=eq.${userId}&select=*`, {
     method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(update),
   });
@@ -272,6 +289,8 @@ const tools = [
   { name: "add_project_progress_memory", description: "Record a concise, attributable project progress memory from the current conversation or check-in. Show the user what was recorded. Manual entries require explicit confirmation.", inputSchema: { type: "object", required: ["project_id", "summary"], properties: { project_id: { type: "string", format: "uuid" }, summary: { type: "string", maxLength: 10000 }, source_type: { type: "string", enum: ["conversation", "check_in", "manual"] }, source_external_id: { type: "string", maxLength: 500 }, confidence: { type: "number", minimum: 0, maximum: 1 }, expires_at: { type: "string", format: "date-time" }, ...confirmed } } },
   { name: "update_project_progress_memory", description: "Correct an exact project progress memory after explicit user confirmation.", inputSchema: { type: "object", required: ["memory_id", "confirmed"], properties: { memory_id: { type: "string", format: "uuid" }, summary: { type: "string", maxLength: 10000 }, confidence: { type: ["number", "null"], minimum: 0, maximum: 1 }, expires_at: { type: ["string", "null"], format: "date-time" }, ...confirmed } } },
   { name: "delete_project_progress_memory", description: "Permanently remove an exact project progress memory after explicit user confirmation.", inputSchema: { type: "object", required: ["memory_id", "confirmed"], properties: { memory_id: { type: "string", format: "uuid" }, ...confirmed } } },
+  batchCreateProjectActionsTool,
+  batchUpdateProjectActionsTool,
 ];
 
 async function callTool(name: string, args: any, user: any) {
@@ -301,14 +320,32 @@ Deno.serve(async (req: Request) => {
   const user = await authenticate(req);
   if (!user) return oauthChallenge();
   let body: any;
-  try { body = await req.json(); } catch { return rpcError(null, -32700, "Parse error"); }
+  let byteLength: number;
+  try { ({ body, byteLength } = await readRequestJson(req)); } catch { return rpcError(null, -32700, "Parse error"); }
   const { id, method, params } = body || {};
   if (method === "initialize") return rpcResult(id, { protocolVersion: params?.protocolVersion || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "lef-projects", version: "1.0.0" } });
   if (method === "notifications/initialized") return new Response(null, { status: 202, headers: cors });
   if (method === "ping") return rpcResult(id, {});
-  if (method === "tools/list") return rpcResult(id, { tools });
+  if (method === "tools/list") return rpcResult(id, { tools: tools.filter((tool) => batchToolEnabled(tool.name)) });
   if (method === "tools/call") {
-    try { return rpcResult(id, toolText(await callTool(params?.name, params?.arguments || {}, user))); }
+    try {
+      const name = params?.name;
+      if (batchToolEnabled(name)) {
+        const creating = name === batchCreateProjectActionsTool.name;
+        if (creating || name === batchUpdateProjectActionsTool.name) {
+          const operation = creating ? "create_project_action" : "update_project_action";
+          return rpcResult(id, await runBatch({
+            args: params?.arguments, byteLength,
+            tool: creating ? batchCreateProjectActionsTool : batchUpdateProjectActionsTool,
+            targetField: creating ? undefined : "action_id",
+            prepare: creating ? prepareActionCreation : prepareActionUpdate,
+            apply: (key, target, version, data, timeout) =>
+              applyBatchItem(PROJECT_URL, SERVICE_KEY, user.id, operation, key, target, version, data, timeout),
+          }));
+        }
+      }
+      return rpcResult(id, toolText(await callTool(name, params?.arguments || {}, user)));
+    }
     catch (error) { return rpcResult(id, toolText({ error: error instanceof Error ? error.message : String(error) }, true)); }
   }
   return rpcError(id ?? null, -32601, "Method not found");

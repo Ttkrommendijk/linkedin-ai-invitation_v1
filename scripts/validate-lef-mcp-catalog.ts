@@ -1,11 +1,25 @@
 import { teamsTools } from "../supabase/functions/lef-microsoft365-oauth/teams-channel-read.mjs";
 import { emailTools } from "../supabase/functions/lef-crm-mcp/email.mjs";
 import ts from "npm:typescript@5.7.3";
-import Ajv from "npm:ajv@8.17.1";
-import addFormats from "npm:ajv-formats@3.0.1";
+import { Ajv } from "npm:ajv@8.17.1";
+import addFormats, { type FormatsPlugin } from "npm:ajv-formats@3.0.1";
+import {
+  batchCreateProjectActionsTool,
+  batchToolEnabled,
+  batchUpdateProjectActionsTool,
+  batchUpdateRemindersTool,
+  isBatchTool,
+} from "../supabase/functions/_shared/lef-mcp-batch.ts";
 import { LEF_DIAGNOSTICS_TOOL } from "../supabase/functions/_shared/lef-mcp-observability.ts";
+import deployedCreditCardTool from "./lef-mcp-deployed-credit-card-tool.json" with { type: "json" };
 
 const root = new URL("../", import.meta.url);
+const generatedCatalog = new URL("supabase/functions/lef-unified-mcp/catalog.generated.json", root);
+const batchTools = new Map([
+  ["batchCreateProjectActionsTool", batchCreateProjectActionsTool],
+  ["batchUpdateProjectActionsTool", batchUpdateProjectActionsTool],
+  ["batchUpdateRemindersTool", batchUpdateRemindersTool],
+]);
 const sources = [
   ["administration", "supabase/functions/lef-administration-mcp/index.ts"],
   ["assistant", "supabase/functions/lef-assistant-mcp/index.ts"],
@@ -72,6 +86,7 @@ function extractTools(path: string): Tool[] {
       if (node.text === "undefined") return undefined;
       if (node.text === "emailTools" && path === "supabase/functions/lef-crm-mcp/index.ts") return JSON.parse(JSON.stringify(emailTools)) as JsonValue;
       if (node.text === "teamsTools" && path === "supabase/functions/lef-microsoft365-oauth/index.ts") return JSON.parse(JSON.stringify(teamsTools)) as JsonValue;
+      if (batchTools.has(node.text)) return JSON.parse(JSON.stringify(batchTools.get(node.text))) as JsonValue;
       const initializer = declarations.get(node.text);
       if (!initializer) {
         throw new Error(`Unresolved identifier ${node.text} in ${path}`);
@@ -174,7 +189,7 @@ function extractTools(path: string): Tool[] {
 }
 
 const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: true });
-addFormats(ajv);
+(addFormats as unknown as FormatsPlugin)(ajv);
 const encoder = new TextEncoder();
 const names = new Map<string, string>();
 const errors: string[] = [];
@@ -182,8 +197,14 @@ const domains = [];
 let allTools: Array<Tool & { domain: string }> = [];
 
 for (const [domain, path] of sources) {
-  const tools = extractTools(path);
-  for (const tool of tools) {
+  // The checkout and deployed Administration v42 differ for this tool. Keep the live contract in Unified.
+  const tools = extractTools(path).map((tool) =>
+    domain === deployedCreditCardTool.domain && tool.name === deployedCreditCardTool.tool.name
+      ? deployedCreditCardTool.tool as Tool
+      : tool
+  );
+  const emittedTools = Deno.args.includes("--legacy-only") ? tools.filter((tool) => !isBatchTool(tool.name)) : tools;
+  for (const tool of emittedTools) {
     if (
       !tool || typeof tool.name !== "string" ||
       typeof tool.description !== "string" || !tool.inputSchema
@@ -200,24 +221,24 @@ for (const [domain, path] of sources) {
       errors.push(`${domain}.${tool.name}: ${ajv.errorsText(ajv.errors)}`);
     }
   }
-  const bytes = encoder.encode(JSON.stringify(tools)).length;
-  const schemaBytes = tools.reduce(
+  const bytes = encoder.encode(JSON.stringify(emittedTools)).length;
+  const schemaBytes = emittedTools.reduce(
     (sum, tool) =>
       sum + encoder.encode(JSON.stringify(tool.inputSchema)).length,
     0,
   );
-  const descriptionChars = tools.reduce(
+  const descriptionChars = emittedTools.reduce(
     (sum, tool) => sum + tool.description.length,
     0,
   );
   domains.push({
     domain,
-    tool_count: tools.length,
+    tool_count: emittedTools.length,
     catalog_bytes: bytes,
     schema_bytes: schemaBytes,
     description_chars: descriptionChars,
   });
-  allTools = allTools.concat(tools.map((tool) => ({ ...tool, domain })));
+  allTools = allTools.concat(emittedTools.map((tool) => ({ ...tool, domain })));
 }
 
 const gatewayTools = [LEF_DIAGNOSTICS_TOOL as Tool];
@@ -277,5 +298,46 @@ const result = {
   tool_names: allTools.map((tool) => tool.name),
 };
 
+if (!errors.length && (Deno.args.includes("--write") || Deno.args.includes("--check"))) {
+  const artifact = `[\n${allTools.map((tool) => `  ${JSON.stringify(tool)}`).join(",\n")}\n]\n`;
+  if (Deno.args.includes("--write")) Deno.writeTextFileSync(generatedCatalog, artifact);
+  if (Deno.args.includes("--check") && Deno.readTextFileSync(generatedCatalog).replaceAll("\r\n", "\n") !== artifact) {
+    console.error("Unified MCP catalog is stale. Regenerate it with --write.");
+    Deno.exit(1);
+  }
+}
+if (!errors.length && Deno.args.includes("--check-live")) {
+  const url = Deno.env.get("LEF_MCP_CATALOG_PROJECT_URL");
+  const token = Deno.env.get("LEF_MCP_CATALOG_USER_TOKEN");
+  if (!url || !token) throw new Error("Live parity requires a project URL and a normal owner OAuth token.");
+  const project = new URL(url);
+  if (project.protocol !== "https:") throw new Error("Live catalog parity requires HTTPS.");
+  for (const [domain, path] of sources) {
+    const slug = path.split("/")[2];
+    const response = await fetch(new URL(`/functions/v1/${slug}`, project), {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      signal: AbortSignal.timeout(10_000), redirect: "error",
+      body: JSON.stringify({ jsonrpc: "2.0", id: domain, method: "tools/list" }),
+    });
+    if (!response.ok) throw new Error(`${domain}: catalog request returned HTTP ${response.status}`);
+    const live = (await response.json())?.result?.tools;
+    const expected = allTools.filter((tool) => tool.domain === domain && batchToolEnabled(tool.name))
+      .map(({ domain: _domain, ...tool }) => tool);
+    if (JSON.stringify(canonical(live)) !== JSON.stringify(canonical(expected))) {
+      throw new Error(`${domain}: deployed definitions differ from the generated Unified catalog`);
+    }
+  }
+  console.error("All six deployed domain catalogs match the configured Unified release.");
+}
 console.log(JSON.stringify(result, null, 2));
 if (errors.length) Deno.exit(1);
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entry]) => [key, canonical(entry)]));
+  }
+  return value;
+}
