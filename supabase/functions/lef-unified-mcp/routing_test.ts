@@ -60,7 +60,10 @@ Deno.test("Unified discovers locally, forwards once and records tool errors", as
     assert(handler);
     assertEquals((await handler(request("tools/list", undefined, false))).status, 401);
     const catalog = await (await handler(request("tools/list"))).json();
-    assertEquals(catalog.result.tools.length, 131);
+    assertEquals(catalog.result.tools.length, 134);
+    for (const name of ["prepare_campaign_links", "get_campaign_links", "insert_campaign_link_in_draft"]) {
+      assert(catalog.result.tools.some((tool: { name: string }) => tool.name === name));
+    }
     assertEquals(edges, []);
     assertEquals(diagnostics.map((row) => row.event_type), ["tools_list"]);
     assertEquals(Object.hasOwn(diagnostics[0].details as object, "tool_names"), false);
@@ -88,7 +91,7 @@ Deno.test("Unified discovers locally, forwards once and records tool errors", as
     const enabledCatalog = await (await handler(request("tools/list"))).json();
     const batchNames = enabledCatalog.result.tools.filter((tool: { name: string }) => tool.name.startsWith("batch_")).map((tool: { name: string }) => tool.name);
     assertEquals(batchNames, []);
-    await handler(request("tools/call", { name: "get_project_context" }));
+    await handler(request("tools/call", { name: "get_campaign_links" }));
     assertEquals(edges, ["/functions/v1/lef-projects-mcp", "/functions/v1/lef-projects-mcp"]);
 
     const start = edges.length;

@@ -259,6 +259,133 @@ async function deleteMemory(args: any, userId: string) {
 }
 
 const confirmed = { confirmed: { type: "boolean", const: true, description: "True only after explicit user confirmation." } };
+const CAMPAIGN_ORIGIN = Deno.env.get("LEF_CAMPAIGN_ORIGIN") || "https://campaigns.lef.tec.br";
+const campaignPlacement = { type: "string", maxLength: 60, pattern: "^[a-z0-9]+(_[a-z0-9]+)*$" };
+const campaignActionId = { type: "string", format: "uuid" };
+const campaignSlug = { type: "string", maxLength: 120, pattern: "^[a-z0-9]+(_[a-z0-9]+)*$" };
+
+const prepareCampaignLinksTool = {
+  name: "prepare_campaign_links",
+  description: "After user confirmation, create or attach up to ten branded Campaign links for open publication actions. Reuse the same action and placement when retrying. Supply link_id to attach an existing link. Otherwise supply campaign_slug, destination_url, utm_content and publication metadata, plus campaign_name if creating a campaign. New links start inactive. This action leaves the draft and publishing workflow alone.",
+  inputSchema: {
+    type: "object", required: ["confirmed", "items"], additionalProperties: false,
+    properties: {
+      confirmed: { type: "boolean", const: true },
+      items: {
+        type: "array", minItems: 1, maxItems: 10,
+        items: {
+          type: "object", required: ["action_id"], additionalProperties: false,
+          properties: {
+            action_id: campaignActionId, placement: campaignPlacement, link_id: campaignActionId,
+            campaign_slug: campaignSlug, campaign_name: { type: "string", maxLength: 160 },
+            objective: { type: "string", maxLength: 1000 },
+            destination_url: { type: "string", format: "uri", maxLength: 1800 },
+            code: { type: "string", maxLength: 32 },
+            utm_content: campaignSlug, utm_source: campaignSlug, utm_medium: campaignSlug, utm_term: campaignSlug,
+            expires_at: { type: "string", format: "date-time" },
+            publication: {
+              type: "object", additionalProperties: false,
+              required: ["label", "channel", "profile_type", "profile_label", "format"],
+              properties: {
+                label: { type: "string", maxLength: 160 },
+                channel: { type: "string", enum: ["linkedin", "instagram", "youtube", "lef_newsletter", "google", "website", "lef_academy"] },
+                profile_type: { type: "string", enum: ["personal", "corporate"] },
+                profile_label: { type: "string", maxLength: 160 }, format: { type: "string", maxLength: 80 },
+                method: { type: "string", enum: ["manual", "scheduled"] }, topic: { type: "string", maxLength: 160 },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+const getCampaignLinksTool = {
+  name: "get_campaign_links",
+  description: "List marketing campaigns without any filters. With a campaign slug or up to ten publication action IDs, return branded links and recorded redirect accesses for editorial review. The default window is seven days in São Paulo; an explicit date range can cover up to the last 90 days. Follow next_cursor using after.",
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      campaign_slug: campaignSlug,
+      action_ids: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: campaignActionId },
+      start_date: { type: "string", format: "date" }, end_date: { type: "string", format: "date" },
+      after: campaignActionId,
+    },
+  },
+};
+const insertCampaignLinkTool = {
+  name: "insert_campaign_link_in_draft",
+  description: "After user confirmation, insert the Campaign short URL into one placeholder in the exact open, unapproved publication draft. Use {{campaign_link}} for primary or {{campaign_link:PLACEMENT}} for another placement. Read updated_at from the current project action and send it exactly. This changes draft text only.",
+  inputSchema: {
+    type: "object", required: ["confirmed", "action_id", "expected_updated_at"], additionalProperties: false,
+    properties: {
+      confirmed: { type: "boolean", const: true },
+      action_id: campaignActionId, placement: campaignPlacement,
+      expected_updated_at: { type: "string", format: "date-time" },
+    },
+  },
+};
+
+async function campaignApi(route: string, bearer: string, body?: unknown) {
+  const origin = new URL(CAMPAIGN_ORIGIN);
+  const localPreview = origin.protocol === "http:" && origin.hostname === "127.0.0.1" && origin.port;
+  if ((origin.origin !== "https://campaigns.lef.tec.br" && !localPreview) || origin.href !== origin.origin + "/") {
+    throw new Error("Campaign API origin is invalid");
+  }
+  const response = await fetch(origin.origin + "/api/attribution/v1/" + route, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: bearer, "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) throw new Error("The authenticated user has no Campaign access");
+    const data = await response.json().catch(() => null);
+    if ([400, 404, 409].includes(response.status) && typeof data?.error === "string") throw new Error(data.error);
+    throw new Error("Campaign is unavailable. For preparation, retry the same action and placement.");
+  }
+  return response.json();
+}
+
+async function getCampaignLinks(args: any, bearer: string) {
+  const params = new URLSearchParams();
+  if (args.after != null) params.set("after", uuid(args.after, "after"));
+  const byActions = args.action_ids != null;
+  if (byActions) {
+    if (!Array.isArray(args.action_ids) || args.action_ids.length < 1 || args.action_ids.length > 10) {
+      throw new Error("Send one to ten publication action IDs");
+    }
+    for (const id of args.action_ids) params.append("action_id", uuid(id, "action_id"));
+  }
+  const campaignSlug = text(args.campaign_slug, "campaign_slug", 120);
+  if (campaignSlug) params.set("campaign_slug", campaignSlug);
+  if (args.start_date != null || args.end_date != null) {
+    if (!byActions && !campaignSlug) throw new Error("Choose a campaign or publication actions for the date range");
+    if (args.start_date == null || args.end_date == null) throw new Error("Supply both report dates");
+    params.set("start_date", calendarDate(args.start_date, "start_date")!);
+    params.set("end_date", calendarDate(args.end_date, "end_date")!);
+  }
+  return campaignApi((byActions || campaignSlug ? "action-links?" : "campaigns?") + params, bearer);
+}
+
+async function insertCampaignLink(args: any, userId: string) {
+  confirmation(args);
+  const placement = text(args.placement, "placement", 60) || "primary";
+  const expected = text(args.expected_updated_at, "expected_updated_at", 80, true)!;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(expected) ||
+    !Number.isFinite(Date.parse(expected))) {
+    throw new Error("expected_updated_at must be the current timestamp from the project action");
+  }
+  return db("rpc/lef_project_insert_campaign_link", {
+    method: "POST",
+    body: JSON.stringify({
+      p_owner: userId, p_action: uuid(args.action_id, "action_id"), p_placement: placement,
+      p_expected_updated_at: expected,
+    }),
+  });
+}
+
 const tools = [
   { name: "list_project_items", description: "List the authenticated user's projects and ideas. Use this before assuming an item or parent identity.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["idea", "project"] }, project_status: { type: "string", enum: ["active", "paused", "completed", "cancelled"] }, parent_project_id: { type: "string", format: "uuid" }, query: { type: "string", maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
   { name: "get_project_context", description: "Get one project or idea with its children, actions, progress memories, and recent lifecycle events.", inputSchema: { type: "object", required: ["project_item_id"], properties: { project_item_id: { type: "string", format: "uuid" } } } },
@@ -272,9 +399,18 @@ const tools = [
   { name: "add_project_progress_memory", description: "Record a concise, attributable project progress memory from the current conversation or check-in. Show the user what was recorded. Manual entries require explicit confirmation.", inputSchema: { type: "object", required: ["project_id", "summary"], properties: { project_id: { type: "string", format: "uuid" }, summary: { type: "string", maxLength: 10000 }, source_type: { type: "string", enum: ["conversation", "check_in", "manual"] }, source_external_id: { type: "string", maxLength: 500 }, confidence: { type: "number", minimum: 0, maximum: 1 }, expires_at: { type: "string", format: "date-time" }, ...confirmed } } },
   { name: "update_project_progress_memory", description: "Correct an exact project progress memory after explicit user confirmation.", inputSchema: { type: "object", required: ["memory_id", "confirmed"], properties: { memory_id: { type: "string", format: "uuid" }, summary: { type: "string", maxLength: 10000 }, confidence: { type: ["number", "null"], minimum: 0, maximum: 1 }, expires_at: { type: ["string", "null"], format: "date-time" }, ...confirmed } } },
   { name: "delete_project_progress_memory", description: "Permanently remove an exact project progress memory after explicit user confirmation.", inputSchema: { type: "object", required: ["memory_id", "confirmed"], properties: { memory_id: { type: "string", format: "uuid" }, ...confirmed } } },
+  prepareCampaignLinksTool,
+  getCampaignLinksTool,
+  insertCampaignLinkTool,
 ];
 
-async function callTool(name: string, args: any, user: any) {
+async function callTool(name: string, args: any, user: any, bearer: string) {
+  if (name === "get_campaign_links") return getCampaignLinks(args, bearer);
+  if (name === "prepare_campaign_links") {
+    confirmation(args);
+    return campaignApi("links/batch", bearer, { confirmed: true, items: args.items });
+  }
+  if (name === "insert_campaign_link_in_draft") return insertCampaignLink(args, user.id);
   if (name === "list_project_items") return listProjectItems(args || {}, user.id);
   if (name === "get_project_context") return getProjectContext(args || {}, user.id);
   if (name === "create_project") return createItem(args || {}, user.id, "project");
@@ -308,7 +444,7 @@ Deno.serve(async (req: Request) => {
   if (method === "ping") return rpcResult(id, {});
   if (method === "tools/list") return rpcResult(id, { tools });
   if (method === "tools/call") {
-    try { return rpcResult(id, toolText(await callTool(params?.name, params?.arguments || {}, user))); }
+    try { return rpcResult(id, toolText(await callTool(params?.name, params?.arguments || {}, user, req.headers.get("authorization")!))); }
     catch (error) { return rpcResult(id, toolText({ error: error instanceof Error ? error.message : String(error) }, true)); }
   }
   return rpcError(id ?? null, -32601, "Method not found");

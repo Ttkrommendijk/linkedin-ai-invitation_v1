@@ -227,11 +227,170 @@ async function page(db, sql, params, map = (row) => row) {
   return { items: result.slice(0, 50).map(map), next_cursor: result.length > 50 ? result[49].id : null };
 }
 
+
+function placementKey(value) {
+  return value == null ? "primary" : field(value, 60, "Posição da publicação");
+}
+
+function batchItem(raw) {
+  requireValue(raw && typeof raw === "object" && !Array.isArray(raw), "Item inválido.");
+  const action = id(raw.action_id);
+  const placement = placementKey(raw.placement);
+  requireValue(slug.test(placement), "Posição da publicação inválida.");
+  if (raw.link_id != null) return { action, placement, link: id(raw.link_id), create: null };
+  const p = raw.publication ?? {};
+  const create = {
+    campaignSlug: utm(raw.campaign_slug, "UTM campaign"),
+    campaignName: field(raw.campaign_name, 160, "Nome da campanha", true),
+    objective: field(raw.objective, 1000, "Objetivo", true),
+    destination_url: publicDestination(raw.destination_url),
+    code: field(raw.code, 32, "Código", true).toLowerCase(),
+    utm_content: utm(raw.utm_content, "UTM content"),
+    utm_term: raw.utm_term ? utm(raw.utm_term, "UTM term") : null,
+    utm_source: raw.utm_source ? utm(raw.utm_source, "UTM source") : undefined,
+    utm_medium: raw.utm_medium ? utm(raw.utm_medium, "UTM medium") : undefined,
+    expires_at: expiry(raw.expires_at),
+    publication: {
+      label: field(p.label, 160, "Publicação"),
+      channel: field(p.channel, 40, "Canal"),
+      profile_type: field(p.profile_type, 20, "Tipo de perfil"),
+      profile_label: field(p.profile_label, 160, "Nome do perfil"),
+      format: field(p.format, 80, "Formato"),
+      method: p.method == null ? "manual" : field(p.method, 20, "Modo de publicação"),
+      topic: field(p.topic, 160, "Tema", true),
+    },
+  };
+  return { action, placement, link: null, create };
+}
+
+async function prepareActionLink(db, owner, item) {
+  const { action, placement, link, create } = item;
+  const hash = createHash("sha256").update(JSON.stringify({ link, create })).digest("hex");
+  await db.query("set local lock_timeout='1500ms'");
+  await db.query("select pg_advisory_xact_lock(hashtextextended($1,0))", [owner + "/" + action + "/" + placement]);
+  const existing = await one(db,
+    "select link_id,request_hash from lef_attribution.action_link where owner_id=$1 and action_id=$2 and placement=$3",
+    [owner, action, placement]);
+  if (existing) {
+    if (existing.request_hash !== hash && existing.link_id !== link) {
+      throw new AttributionError(409, "Essa posição já tem um link. Consulte ou edite o link existente.");
+    }
+    return { outcome: "existing", link: await readLink(db, owner, existing.link_id) };
+  }
+  const task = missing(await one(db, "select status from public.project_actions where owner_user_id=$1 and id=$2", [owner, action]));
+  if (task.status !== "open") throw new AttributionError(409, "A ação de publicação deve estar aberta.");
+  let record;
+  if (link) {
+    record = await readLink(db, owner, link);
+    if (await one(db, "select link_id from lef_attribution.action_link where owner_id=$1 and link_id=$2", [owner, link])) {
+      throw new AttributionError(409, "Este link já está associado a outra posição.");
+    }
+  } else {
+    if (create.campaignName) {
+      await db.query("select pg_advisory_xact_lock(hashtextextended($1,0))", [owner + "/campaign/" + create.campaignSlug]);
+    }
+    const initiative = await one(db, "select id from lef_attribution.campaign where owner_id=$1 and slug=$2", [owner, create.campaignSlug]);
+    if (!initiative && !create.campaignName) {
+      throw new AttributionError(404, "Campanha não encontrada. Informe o nome da nova campanha para criá-la.");
+    }
+    record = await createLink(db, owner, {
+      ...create, campaign_id: initiative?.id,
+      campaign: { slug: create.campaignSlug, name: create.campaignName, objective: create.objective },
+    });
+  }
+  await db.query("insert into lef_attribution.action_link(owner_id,action_id,placement,link_id,request_hash) values($1,$2,$3,$4,$5)",
+    [owner, action, placement, record.id, hash]);
+  await audit(db, owner, "project_action_linked", { action_id: action, placement }, record.id);
+  return { outcome: link ? "attached" : "created", link: record };
+}
+
+async function batchLinks(pool, owner, input) {
+  requireValue(input.confirmed === true, "Confirme a criação ou associação dos links.");
+  requireValue(Array.isArray(input.items) && input.items.length >= 1 && input.items.length <= 10, "Envie de 1 a 10 posições.");
+  const results = [];
+  const deadline = Date.now() + 12_000;
+  for (const [index, raw] of input.items.entries()) {
+    if (Date.now() >= deadline) {
+      results.push({ index, outcome: "not_attempted", error: "Repita a mesma posição em uma nova solicitação." });
+      continue;
+    }
+    let item;
+    try {
+      item = batchItem(raw);
+      const result = await transaction(pool, owner, (db) => prepareActionLink(db, owner, item));
+      results.push({ index, action_id: item.action, placement: item.placement, ...result });
+    } catch (error) {
+      if (!(error instanceof AttributionError)) {
+        console.warn("Campaign batch item failed", error.code || error.name);
+      }
+      results.push({
+        index, action_id: item?.action, placement: item?.placement, outcome: "error",
+        status: error instanceof AttributionError ? error.status : 503,
+        error: error instanceof AttributionError ? error.message : "Operação incerta. Repita a mesma posição para reconciliar.",
+      });
+    }
+  }
+  return [200, { results }];
+}
+
+const reportDate = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+});
+const dayMs = 86_400_000;
+function calendarDay(value) {
+  requireValue(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value), "Use datas no formato AAAA-MM-DD.");
+  const timestamp = Date.parse(value + "T00:00:00.000Z");
+  requireValue(Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value, "Data inválida.");
+  return timestamp;
+}
+
+async function actionLinkReport(db, owner, url, cursor) {
+  const ids = url.searchParams.getAll("action_id");
+  requireValue(ids.length <= 10, "Consulte até 10 ações por vez.");
+  ids.forEach(id);
+  const campaign = url.searchParams.has("campaign_slug") ? utm(url.searchParams.get("campaign_slug"), "UTM campaign") : null;
+  requireValue(ids.length > 0 || campaign, "Informe ações ou uma campanha.");
+  const today = reportDate.format(new Date());
+  const before = url.searchParams.get("start_date");
+  const after = url.searchParams.get("end_date");
+  requireValue(Boolean(before) === Boolean(after), "Informe as duas datas do período.");
+  const start = before ?? new Date(calendarDay(today) - 6 * dayMs).toISOString().slice(0, 10);
+  const end = after ?? today;
+  requireValue(calendarDay(end) <= calendarDay(today) && calendarDay(end) >= calendarDay(start) &&
+    calendarDay(start) >= calendarDay(today) - 89 * dayMs, "Escolha um período dentro dos últimos 90 dias.");
+  const result = await one(db,
+    "with scoped as (" +
+      "select l.id,l.code,l.active,l.expires_at,c.name as campaign_name,c.slug as campaign_slug,p.label as publication_label,p.profile_label,p.format,al.action_id,al.placement," +
+      " (select count(*)::int from lef_attribution.access_event e where e.owner_id=l.owner_id and e.link_id=l.id " +
+      " and e.occurred_at >= greatest(now()-interval '90 days',$4::date::timestamp at time zone 'America/Sao_Paulo')" +
+      " and e.occurred_at < (($5::date + 1)::timestamp at time zone 'America/Sao_Paulo')) as accesses " +
+      "from lef_attribution.short_link l join lef_attribution.campaign c on (c.owner_id,c.id)=(l.owner_id,l.campaign_id) " +
+      "join lef_attribution.publication p on (p.owner_id,p.campaign_id,p.id)=(l.owner_id,l.campaign_id,l.publication_id) " +
+      "left join lef_attribution.action_link al on (al.owner_id,al.link_id)=(l.owner_id,l.id) " +
+      "where l.owner_id=$1 and (cardinality($2::uuid[])=0 or al.action_id=any($2)) and ($3::text is null or c.slug=$3)" +
+    ") select count(*)::int as total_links, coalesce(sum(accesses),0)::int as total_accesses," +
+    " coalesce((select jsonb_agg(items order by items.id) from" +
+    " (select * from scoped where ($6::uuid is null or id>$6) order by id limit 51) items),'[]'::jsonb) as items from scoped",
+    [owner, ids, campaign, start, end, cursor]);
+  return {
+    start_date: start, end_date: end, timezone: "America/Sao_Paulo", metric: "recorded_redirect_accesses",
+    total_links: result.total_links, total_accesses: result.total_accesses,
+    items: result.items.slice(0, 50).map(withUrl),
+    next_cursor: result.items.length > 50 ? result.items[49].id : null,
+  };
+}
+
 export function manageAttribution(pool, owner, method, url, input) {
   requireValue(input && typeof input === "object" && !Array.isArray(input), "Dados inválidos.");
   const [resource, record, action, extra] = url.pathname.slice(attributionPath.length).split("/");
   const after = url.searchParams.has("after") ? id(url.searchParams.get("after")) : null;
+  if (resource === "links" && record === "batch" && !action && !extra && method === "POST") {
+    return batchLinks(pool, owner, input);
+  }
   return transaction(pool, owner, async (db) => {
+    if (resource === "action-links" && !record && !action && method === "GET") {
+      return [200, await actionLinkReport(db, owner, url, after)];
+    }
     if (resource === "campaigns" && !record && !action) {
       if (method === "POST") return [201, await createCampaign(db, owner, input)];
       if (method === "GET") return [200, await page(db, "select id,name,slug,objective from lef_attribution.campaign where owner_id=$1 and ($2::uuid is null or id>$2) order by id", [owner, after])];

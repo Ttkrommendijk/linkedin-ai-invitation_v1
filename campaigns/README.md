@@ -84,6 +84,31 @@ Deploy only after the local Campaign and Website preview has been validated. The
    verify the exact 302 Location and a count increment before using the public URL. Deactivate an issued link to suspend it
    while preserving its history.
 
+### Assistent publication links
+
+Use the existing LEF Assistent Projects tools to prepare links for one to ten open publication actions. Supply the
+Campaign slug, a permitted destination, a unique UTM content label and publication metadata. You can also attach an
+existing short link by ID. Use the same action and placement when retrying. The default placement is `primary`.
+
+- `prepare_campaign_links` returns created, attached or existing links and independent per-item outcomes.
+  Activate newly created links through **Links e atribuição** when ready.
+- `get_campaign_links` lists marketing campaigns or summarizes recorded redirect accesses by campaign or action.
+  It defaults to the last seven calendar days in São Paulo. Supply both dates for a different window within retention.
+- `insert_campaign_link_in_draft` replaces a single `{{campaign_link}}` placeholder in an open action after explicit
+  confirmation. For another placement, use `{{campaign_link:PLACEMENT}}`. Pass the exact action `updated_at` read from
+  Projects, including fractional seconds. The action's existing details, deadline and approval workflow remain authoritative.
+
+Release migration `20261208214434_campaign_assistent_publication_links.sql` in the existing CRM database, then release
+Campaign. Deploy the Projects MCP candidate before publishing its tool definitions in Unified. Validate the catalog with
+`deno run --allow-read --allow-env scripts/validate-lef-mcp-catalog.ts --legacy-only --check`.
+Projects authenticates the LEF user and forwards the same bearer token to Campaign for its owner check.
+The draft RPC is limited to Projects' service role and checks ownership and the exact draft revision.
+The migration requires the deployed Projects action identity constraint and the social publication approval tables.
+
+After release, check the existing Assistent connection for the three new tools. Use a disposable open action to
+verify creation, repeated preparation, draft insertion, rejection of approved actions and access summary lookup.
+Roll back the Projects and Unified bundles to withdraw the tools if needed. Keep links, action associations and audit history.
+
 ### Outreach release checks
 
 Run `npm ci --prefix campaigns` and `npm test --prefix campaigns`. The regression suite uses an isolated PostgreSQL-compatible database, the real migration and simulated providers. It never requires customer credentials. Open the dashboard in preview and inspect the chosen channels and drafts before enabling any live campaign.
