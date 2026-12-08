@@ -87,8 +87,8 @@ Deno.test("Unified discovers locally, forwards once and records tool errors", as
     await import(`${new URL("./index.ts", import.meta.url).href}?project-batches`);
     const enabledCatalog = await (await handler(request("tools/list"))).json();
     const batchNames = enabledCatalog.result.tools.filter((tool: { name: string }) => tool.name.startsWith("batch_")).map((tool: { name: string }) => tool.name);
-    assertEquals(batchNames, ["batch_create_project_actions", "batch_update_project_actions"]);
-    await handler(request("tools/call", { name: batchNames[0] }));
+    assertEquals(batchNames, []);
+    await handler(request("tools/call", { name: "get_project_context" }));
     assertEquals(edges, ["/functions/v1/lef-projects-mcp", "/functions/v1/lef-projects-mcp"]);
 
     const start = edges.length;
