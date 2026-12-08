@@ -34,7 +34,7 @@ test("Assistent batches replay by placement and draft insertion preserves public
     "if strpos(coalesce(new.details,''),'PUBLICATION APPROVAL JSON')>0 then raise exception 'Approval trigger invoked'; end if; return new; end$$;" +
     "create trigger fixture_schedule after update of details on public.project_actions for each row execute function public.fixture_schedule();"
   );
-  await db.exec(await migration("20261208214434_campaign_assistent_publication_links.sql"));
+  await db.exec(await migration("20261208220344_campaign_assistent_publication_links.sql"));
 
   const owner = randomUUID();
   const other = randomUUID();

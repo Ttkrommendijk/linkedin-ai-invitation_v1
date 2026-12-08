@@ -98,7 +98,7 @@ existing short link by ID. Use the same action and placement when retrying. The 
   confirmation. For another placement, use `{{campaign_link:PLACEMENT}}`. Pass the exact action `updated_at` read from
   Projects, including fractional seconds. The action's existing details, deadline and approval workflow remain authoritative.
 
-Release migration `20261208214434_campaign_assistent_publication_links.sql` in the existing CRM database, then release
+Release migration `20261208220344_campaign_assistent_publication_links.sql` in the existing CRM database, then release
 Campaign. Deploy the Projects MCP candidate before publishing its tool definitions in Unified. Validate the catalog with
 `deno run --allow-read --allow-env scripts/validate-lef-mcp-catalog.ts --legacy-only --check`.
 Projects authenticates the LEF user and forwards the same bearer token to Campaign for its owner check.
@@ -108,6 +108,10 @@ The migration requires the deployed Projects action identity constraint and the 
 After release, check the existing Assistent connection for the three new tools. Use a disposable open action to
 verify creation, repeated preparation, draft insertion, rejection of approved actions and access summary lookup.
 Roll back the Projects and Unified bundles to withdraw the tools if needed. Keep links, action associations and audit history.
+
+Phase 3 went live on 2026-12-08 with Hostinger build `01a257af-5458-7e1c-91ef-636edfecd74f`, Projects MCP v18 and
+Unified MCP v10. The authenticated Unified diagnostics reported 134 tools. A rolled-back production draft probe verified
+the Projects RPC and produced no publication approval or scheduled job.
 
 ### Outreach release checks
 
