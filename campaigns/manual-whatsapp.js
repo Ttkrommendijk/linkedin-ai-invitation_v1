@@ -29,6 +29,12 @@ const eligible = `p.uuid=$1 and p.archived is not true and lef_journey.whatsapp_
     and (s.email=lower(trim(p.email)) or exists(select 1 from public.crm_email_messages e where e.owner_user_id=$1 and e.contact_id=p.id and e.recipient=s.email and e.message_key like 'journey/%')))`;
 
 export async function manualRequest(db, b, userId=owner()) {
+  if (b.action === "person-history") {
+    const messages = await rows(db,`select id,body,scheduled_at,sent,state from lef_journey.manual_whatsapp
+      where owner_id=$1 and person=$2 and scheduled_at is not null
+      order by (state in ('scheduled','queued','dispatching','uncertain')) desc, scheduled_at desc,id`,[owner(),b.person]);
+    return {messages};
+  }
   if (b.action === "list-communications") {
     const messages = await rows(db,`select w.id,p.full_name,p.company,w.destination,w.body,coalesce(w.scheduled_at,w.created) scheduled_at,
         'whatsapp' channel,null::text subject,null::text campaign,false preview,w.sender_phone,w.sender_user_id
@@ -102,8 +108,8 @@ export async function manualBridge(db,path,b,senderUser=null) {
   else {
     if (b.provider!==job.id.replaceAll("-","").toUpperCase()) throw Error("Acknowledgement does not match the send request.");
     const acknowledged = Number.isFinite(Date.parse(b.acknowledgedAt)) ? b.acknowledgedAt : null;
-    await db.query("update lef_journey.manual_whatsapp set state='sent',sent=greatest(claimed,least(now(),coalesce($2::timestamptz,now()))) where id=$1",[job.id,acknowledged]);
-    await db.query("insert into public.note(creator,main_person_id,note_title,note_description,notes_type,date,status,archived) values($1,$2,$4,$3,'whatsapp',now(),'ready',false)",[job.requested_by || owner(),job.person,job.body,["WhatsApp",job.sender_user_id?"Personal":"Company",job.sender_phone].filter(Boolean).join(" / ")]);
+    const receipt = await one(db,"update lef_journey.manual_whatsapp set state='sent',sent=greatest(claimed,least(now(),coalesce($2::timestamptz,now()))) where id=$1 returning to_jsonb(manual_whatsapp)->>'activity_note_id' as note_id",[job.id,acknowledged]);
+    if (!receipt.note_id) await db.query("insert into public.note(creator,main_person_id,note_title,note_description,notes_type,date,status,archived) values($1,$2,$4,$3,'whatsapp',now(),'ready',false)",[job.requested_by || owner(),job.person,job.body,["WhatsApp",job.sender_user_id?"Personal":"Company",job.sender_phone].filter(Boolean).join(" / ")]);
   }
   return {};
 }

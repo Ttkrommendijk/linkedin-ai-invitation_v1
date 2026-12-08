@@ -10,10 +10,14 @@ import { claim, finish, inbound, exclude, shortlists, sendingPolicy, belowAttemp
 import { rebuildQueue } from "./slots.js";
 import { phone, limits, liveDeliveryEnabled } from "./policy.js";
 import { manualRequest, claimManual, manualBridge } from "./manual-whatsapp.js";
+import { AttributionError, attributionPath, authorizeResolver, manageAttribution, resolveAttribution, resolvePath } from "./attribution.js";
 
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/prospeccao", ["index.html", "text/html; charset=utf-8"]],
+  ["/atribuicao", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/attribution.js", ["attribution.js", "text/javascript; charset=utf-8"]],
   ["/style.css", ["style.css", "text/css"]],
   ["/camp.webmanifest", ["camp.webmanifest", "application/manifest+json"]],
   ...[32, 180, 192, 512].map(size => {
@@ -351,7 +355,9 @@ async function bridge(path, b) {
   });
 }
 export const server = http.createServer(async (req, res) => {
-  const path = new URL(req.url, "http://localhost").pathname;
+  const url = new URL(req.url, "http://localhost"),
+    path = url.pathname,
+    attribution = path.startsWith(attributionPath);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader(
@@ -363,6 +369,20 @@ export const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
   try {
+    if (path === resolvePath) {
+      if (req.method !== "POST") {
+        res.setHeader("Allow", "POST");
+        return json(405, { error: "Method not allowed" });
+      }
+      const header = req.headers.authorization || "";
+      if (!header) return json(401, { error: "Unauthorized" });
+      const body = await data(req, 2048);
+      if (!(await authorizeResolver(header, body, pool, owner()))) return json(401, { error: "Unauthorized" });
+      const resolution = await resolveAttribution(owner(), body);
+      json(200, { destination: resolution.destination });
+      resolution.record?.();
+      return;
+    }
     if (path.startsWith("/confirm-email/")) return await confirmation(req,res,path);
     if (req.method === "GET" && assets.has(path)) {
       const [file, contentType] = assets.get(path);
@@ -374,7 +394,9 @@ export const server = http.createServer(async (req, res) => {
       );
       return;
     }
-    if (req.method !== "POST") return json(404, { error: "Unknown route" });
+    if (req.method !== "POST" && !(attribution && ["GET", "PATCH"].includes(req.method))) {
+      return json(404, { error: "Unknown route" });
+    }
     const b = await data(req, path.startsWith("/website-inquiry/") ? 128000 : 32000),
       token = (req.headers.authorization || "").replace(/^Bearer /, "");
     if (path.startsWith("/website-inquiry/")) {
@@ -419,6 +441,10 @@ export const server = http.createServer(async (req, res) => {
       user = login ? info.user : info;
     if (user?.id !== owner() || !user.email_confirmed_at)
       return json(403, { error: "CRM owner access required" });
+    if (attribution) {
+      const [status, result] = await manageAttribution(pool, user.id, req.method, url, b);
+      return json(status, result);
+    }
     if (path === "/api/outreach") {
       check(typeof b.enabled === "boolean" && typeof b.person === "string", "Invalid contact switch");
       const result = await fetch(required("SUPABASE_URL") + "/rest/v1/rpc/crm_automatic_outreach", {
@@ -432,8 +458,13 @@ export const server = http.createServer(async (req, res) => {
     }
     json(200, login ? { token: info.access_token } : await operator(path, b, user.id));
   } catch (error) {
+    if (error instanceof AttributionError) return json(error.status, { error: error.message });
     console.error("Campaign request failed", path.split("/")[1], error.code || error.name);
+    if (path === resolvePath || attribution) {
+      const badInput = error instanceof SyntaxError || error.message === "Request too large";
+      return json(badInput ? 400 : 503, { error: badInput ? "Dados inválidos." : "Atribuição indisponível." });
+    }
     json(400, { error: "Operation failed. Check settings and input." });
   }
 });
-server.listen(Number(process.env.PORT || 3000));
+server.listen(Number(process.env.PORT || 3000), process.env.BIND_HOST);

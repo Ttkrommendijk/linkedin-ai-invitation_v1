@@ -59,6 +59,33 @@ A user-level installation can also run under a lingering Linux account with the 
 
 ## Verification and release
 
+### Branded links and attribution
+
+Deploy only after the local Campaign and Website preview has been validated. The database migration for this feature is
+`supabase/migrations/20261208212230_campaign_marketing_attribution.sql`. Apply it to CRM after checking the existing restricted
+`lef_campaign_runtime` role. Run it in a transaction and leave the schema outside the Supabase Data API.
+
+1. The Hostinger release uses the existing certificate-verified `DATABASE_URL`. Resolver lookups and writes use
+   separate pools and assume `lef_attribution_resolver` for the duration of each transaction. A separate login with
+   that role can instead be configured through `ATTRIBUTION_DATABASE_URL`.
+2. In Hostinger, the Website reads its existing inquiry credential from private `secrets.php` and derives a separate key
+   for time-limited resolver request signatures. Campaign verifies them using the stored Website credential digest.
+   A dedicated `ATTRIBUTION_WEBSITE_KEY` can instead be set in Campaign and the Website's private environment or
+   `secrets.php` array. The Website requires PHP cURL. The production public origin defaults to `https://lef.tec.br`.
+3. Schedule `select lef_attribution.purge_expired_measurements();` daily using the existing Supabase Cron scheduler and a
+   database owner that may execute it. Confirm a successful job run and the approved retention settings. This routine removes
+   access rows older than 90 days and audit rows older than 12 months. Published code reservations stay in place.
+4. Deploy Campaign, confirm `/prospeccao` and `/atribuicao` as the owner, and confirm the resolver rejects unauthenticated calls.
+   Deploy the Website handler and rewrite next. Exclude `/go/` from edge caching, apply hosting/CDN rate limits where available,
+   and verify that a recorded access and a destination edit behave as expected. Monitor Campaign logs for access-write
+   failures. The handler skips HEAD requests that reach it as HEAD. The Hostinger CDN can forward a public HEAD request
+   as GET, which then appears in the origin access count.
+5. Create and activate `ia01` through **Links e atribuição** after the approved rollout. Follow the ADR's pilot data and
+   verify the exact 302 Location and a count increment before using the public URL. Deactivate an issued link to suspend it
+   while preserving its history.
+
+### Outreach release checks
+
 Run `npm ci --prefix campaigns` and `npm test --prefix campaigns`. The regression suite uses an isolated PostgreSQL-compatible database, the real migration and simulated providers. It never requires customer credentials. Open the dashboard in preview and inspect the chosen channels and drafts before enabling any live campaign.
 
 Use an owner-controlled test contact for the first live email and WhatsApp attempts. Confirm mailbox reply detection, one-click unsubscribe, the WhatsApp server acknowledgement, reconnect and replay behavior, and personal exclusions. Inspect the actual Supabase owner and role privileges after migration. Confirm hPanel cron starts with the expected secrets. Apply the 20261126020000_campaign_whatsapp_phone.sql migration before deploying the worker. Campaigns interpret domestic numbers with an area code as Brazilian, accept Brazil country code 55 with or without a plus, and accept other international numbers with an explicit plus. Formatting is removed at use. Invalid numbers are skipped for WhatsApp. Current scheduling uses the configured campaign timezone. Agent evidence is bounded to recent available messages and CRM notes. The system does not fetch live LinkedIn profiles.
