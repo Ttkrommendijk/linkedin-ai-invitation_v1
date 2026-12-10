@@ -1,7 +1,26 @@
+import { setupAttribution } from "./attribution.js";
+
 const el = (id) => document.getElementById(id);
 const messageView = el("message-view");
 let messagePageY = 0;
-function openMessageView() {
+function openMessageView(approve) {
+  const approval = el("approve-linkedin-dm");
+  const status = el("message-approval-status");
+  status.textContent = "";
+  approval.hidden = !approve;
+  approval.disabled = false;
+  approval.onclick = approve ? async () => {
+    approval.disabled = true;
+    try {
+      await approve();
+      status.textContent = "DM aprovada para envio.";
+      approval.hidden = true;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      approval.disabled = false;
+    }
+  } : null;
   messagePageY = window.scrollY;
   document.body.style.setProperty("--message-page-top", -messagePageY + "px");
   messageView.showModal();
@@ -13,6 +32,9 @@ messageView.addEventListener("close", () => {
 let token = "",
   state;
 const tabs = [...document.querySelectorAll('[role="tab"]')];
+const promptFields = {strategy:"strategy-prompt",email:"email-prompt",whatsapp:"whatsapp-prompt",linkedin_dm:"linkedin-dm-prompt"};
+const actionNames = {email:"E-mail",whatsapp:"WhatsApp",linkedin_dm:"LinkedIn",wait:"Aguardar",review:"Revisar",stop:"Encerrar",linkedin:"LinkedIn"};
+const campaignDate = value => new Date(value).toLocaleString("pt-BR", {timeZone: state.pacing.zone, dateStyle:"short", timeStyle:"short"});
 function selectTab(selected) {
   for (const tab of tabs) {
     const active = tab === selected;
@@ -21,24 +43,26 @@ function selectTab(selected) {
     el(tab.getAttribute("aria-controls")).hidden = !active;
   }
 }
-for (const [index, tab] of tabs.entries()) {
+for (const tab of tabs) {
   tab.onclick = () => selectTab(tab);
   tab.onkeydown = (event) => {
-    const target = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+    const available = tabs.filter(tab => !tab.disabled);
+    const index = available.indexOf(tab);
+    const target = { ArrowRight: (index + 1) % available.length, ArrowLeft: (index + available.length - 1) % available.length, Home: 0, End: available.length - 1 }[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    selectTab(tabs[target]);
-    tabs[target].focus();
+    selectTab(available[target]);
+    available[target].focus();
   };
 }
-async function api(name, data = {}) {
+async function api(name, data = {}, method = "POST") {
   const r = await fetch("/api/" + name, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + token,
     },
-    body: JSON.stringify(data),
+    ...(method === "GET" ? {} : { body: JSON.stringify(data) }),
   });
   const value = await r.json();
   if (!r.ok) throw Error(value.error);
@@ -88,17 +112,23 @@ function render() {
   el("campaign-name").value = c.campaign_name || "";
   el("matches").replaceChildren();
   el("persons-tab").disabled = !c.id;
-  if (!c.id) selectTab(el("settings-tab"));
+  if (!c.id && el("persons-tab").getAttribute("aria-selected") === "true") selectTab(el("settings-tab"));
   el("audience").replaceChildren();
   el("email-brand").value = c.email_brand || "";
   el("brief").value = c.brief || "";
+  el("use-planner-prompts").checked = !c.id || !!c.planner_prompts;
+  el("linkedin-dm-enabled").checked = !!c.linkedin_dm_enabled;
+  for (const [key,id] of Object.entries(promptFields)) el(id).value = c.planner_prompts?.[key] || "";
+  el("planner-prompts").hidden = !el("use-planner-prompts").checked;
   const total = c.max_attempts ?? 3;
   el("email-max").value = c.email_max ?? Math.ceil(total / 2);
   el("whatsapp-max").value = c.whatsapp_max ?? Math.floor(total / 2);
   el("legacy-max").hidden = c.max_attempts == null;
-  el("legacy-max").textContent = "Current combined limit: " + total + " per person. Save the brief to apply the separate limits above.";
+  el("legacy-max").textContent = "Current combined limit: " + total + " per person. Edit a channel limit to switch to separate limits.";
   el("days").value = c.min_days || 3;
   el("active").hidden = !c.id;
+  el("preview-active").hidden = !c.id || c.active || !state.live;
+  el("authorize-active").hidden = !c.id || !c.active || !!c.authorized_at || !state.live;
   el("active").textContent = c.active
     ? "Pause campaign"
     : state.live
@@ -115,7 +145,7 @@ function personStatus(m) {
   if (m.exclusion) return "Contato automático bloqueado";
   if (m.state === "review") return "Envios pausados · decisão manual pendente";
   if (m.state === "stopped") return "Contato encerrado nesta campanha";
-  if (hasDraft(m)) return m.channel === "email" ? "Rascunho de e-mail" : "Rascunho de WhatsApp";
+  if (hasDraft(m)) return "Rascunho · " + actionNames[m.channel];
   if (m.reason || m.sent_count) return "Aguardando reavaliação";
   if (m.delivery === "cancelled") return "Aguardando nova decisão";
   return "Aguardando primeira análise";
@@ -137,6 +167,30 @@ function sortAudience(members, order) {
   const keys = new Map(members.map(m => [m, sortKey(m)]));
   return members.sort((a,b) => keys.get(a) - keys.get(b) || names.compare(a.full_name || "", b.full_name || ""));
 }
+function renderNextMessages(c, members, preview) {
+  const slots = el("next-messages");
+  slots.replaceChildren();
+  for (const [channel, title] of Object.entries({email:"Próximo e-mail",whatsapp:"Próximo WhatsApp",linkedin_dm:"Próxima DM do LinkedIn"})) {
+    const row = node("div");
+    const open = members.find(m => m.channel === channel && (hasDraft(m) || m.delivery === "dispatching"));
+    const enabled = state.pacing[channel] > 0 && (channel !== "linkedin_dm" || (c.linkedin_dm_enabled && c.planner_prompts));
+    let status = c.active ? "Sem mensagem planejada" : "Campanha pausada";
+    if (!enabled) status = "Canal desativado";
+    if (c.active && enabled && open) {
+      if (open.delivery === "dispatching") status = "Em envio";
+      else if (preview) status = "Prévia · " + campaignDate(open.scheduled);
+      else if (channel === "linkedin_dm") status = (open.linkedin_approved ? "Aprovada · a partir de " : "Aguardando aprovação · a partir de ") + campaignDate(open.scheduled);
+      else status = "A partir de " + campaignDate(open.scheduled);
+      status = [open.full_name, status].filter(Boolean).join(" · ");
+    } else if (c.active && enabled) {
+      const reconsider = members.filter(m => m.state === "active" && !m.exclusion && m.planner_decision?.action === channel && m.due)
+        .sort((a,b) => Date.parse(a.due) - Date.parse(b.due))[0];
+      if (reconsider) status = [reconsider.full_name, "Reavaliar em " + campaignDate(reconsider.due)].filter(Boolean).join(" · ");
+    }
+    row.append(node("dt", title), node("dd", status));
+    slots.append(row);
+  }
+}
 function renderAudience(c) {
   const audience = el("audience");
   audience.replaceChildren();
@@ -144,17 +198,18 @@ function renderAudience(c) {
   el("people-total").textContent = members.length + (members.length === 1 ? " pessoa" : " pessoas");
   const summary = el("people-summary");
   summary.replaceChildren();
+  const preview = !state.live || !c.authorized_at;
+  renderNextMessages(c, members, preview);
   if (!members.length) {
     audience.append(node("p", "Nenhuma pessoa nesta campanha."));
     return;
   }
-  const preview = !state.live || !c.authorized_at;
   const drafts = members.filter(hasDraft).length;
   const activeMembers = members.filter(m => m.state === "active" && !m.exclusion);
   const active = activeMembers.length;
   const sent = members.reduce((total,m) => total + m.sent_count, 0);
   summary.append(node("div", active + " ativas · " + (members.length-active) + " inativas"),
-    node("div", (drafts ? "1 mensagem preparada" : "Nenhuma mensagem preparada") + " · " + sent + " envios"));
+    node("div", (drafts === 1 ? "1 mensagem preparada" : drafts ? `${drafts} mensagens preparadas` : "Nenhuma mensagem preparada") + " · " + sent + " envios"));
   if (preview) summary.append(node("small", "Prévia · envio automático desativado"));
   const candidates = state.shortlist.filter(candidate => candidate.journey===c.id);
   if (candidates.length) {
@@ -217,9 +272,9 @@ function renderAudience(c) {
     a.append(heading);
     const timeline = node("ol");
     timeline.className = "timeline";
-    const date = value => new Date(value).toLocaleString("pt-BR", {timeZone: state.pacing.zone, dateStyle:"short", timeStyle:"short"});
-    const reply = m.state === "review" && /^(?:Next step: ([\s\S]*?)\n)?Reply via (whatsapp|email): ([\s\S]*)$/.exec(m.reason || "");
-    const replyChannel = reply && (reply[2] === "email" ? "e-mail" : "WhatsApp");
+    const date = campaignDate;
+    const reply = m.state === "review" && /^(?:Next step: ([\s\S]*?)\n)?Reply via (whatsapp|email|linkedin_dm): ([\s\S]*)$/.exec(m.reason || "");
+    const replyChannel = reply && actionNames[reply[2]];
     const badge = (text, kind) => {
       const label = node("small", text);
       label.className = "contact-indicator " + kind;
@@ -232,7 +287,7 @@ function renderAudience(c) {
       for (const [channel, at] of Object.entries(m.replies)) {
         if (reply && channel === reply[2]) continue;
         badge("Resposta por " +
-          (channel === "email" ? "e-mail" : "WhatsApp") + " · " + date(at),
+          actionNames[channel] + " · " + date(at),
           "history");
       }
     }
@@ -241,7 +296,7 @@ function renderAudience(c) {
     messages.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
     for (const item of messages) {
       const event = node("li");
-      const channel = item.channel === "email" ? "E-mail" : "WhatsApp";
+      const channel = actionNames[item.channel];
       const meta = channel + " · " + (labels[item.state] || item.state) + " · " + date(item.at);
       const history = item.email_events || [];
       const eventLabel = ({type,detail}) => {
@@ -256,6 +311,8 @@ function renderAudience(c) {
       const open = button("", () => {
         el("message-title").textContent = item.subject || channel;
         el("message-meta").textContent = m.full_name + " · " + meta;
+        el("message-reason").textContent = item.reason || "";
+        el("message-reason").hidden = !item.reason;
         const parts = item.channel === "email" && !["test_sent","received"].includes(item.state)
           ? item.body.split(/\*\*([^*\r\n]+)\*\*/g) : [item.body];
         el("message-body").replaceChildren(...parts.map((part,i) => i % 2 ? node("strong",part) : part));
@@ -272,7 +329,7 @@ function renderAudience(c) {
       open.className = "timeline-message " + item.state;
       open.setAttribute("aria-label", "Abrir " + meta);
       open.title = meta;
-      open.innerHTML = item.channel === "email"
+      open.innerHTML = item.channel === "linkedin_dm" ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4Z" fill="none" stroke="currentColor" stroke-width="2"/></svg>' : item.channel === "email"
         ? '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>'
         : '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a9 9 0 0 1-13.2 8L3 21l1.4-4.6A9 9 0 1 1 21 11.5Z"/><path d="M8 7c-2 2 3 9 7 9l1.3-2-2.6-1.3-1 1c-1.4-.7-2.6-1.9-3.2-3.2l1-1L9 7Z"/></svg>';
       open.append(node("span", labels[item.state]), node("time", date(item.at)));
@@ -302,12 +359,47 @@ function renderAudience(c) {
     if (reply) {
       const at = m.replies?.[reply[2]];
       badge("Respondeu por " + replyChannel + (at ? " · " + date(at) : ""), m.exclusion ? "history" : "responded");
+    } else if (m.planner_decision && !m.exclusion && !hasDraft(m)) {
+      const next = m.planner_decision;
+      const at = next.earliest || (next.action === "wait" ? m.due : null);
+      a.append(node("small",[actionNames[next.action],at && date(at)].filter(Boolean).join(" · ")),node("p",next.reason));
     } else if (!timeline.childElementCount || m.state !== "active") {
       const reconsider = m.state==="active" && !m.exclusion && !hasDraft(m) && Date.parse(m.due)>Date.now();
       a.append(node("small", reconsider ? "Reavaliar em "+date(m.due) : personStatus(m)));
       if (!m.exclusion && m.reason && m.reason !== "Last message sent") a.append(node("p", m.reason));
     }
     const details = a;
+    if (m.channel === "linkedin_dm" && hasDraft(m) && !preview && c.active && state.pacing.linkedin_dm > 0 && !m.linkedin_approved) {
+      details.append(button("Revisar DM do LinkedIn", () => {
+        el("message-title").textContent = "DM do LinkedIn";
+        el("message-meta").textContent = [m.full_name,m.linkedin_recipient,date(m.scheduled)].filter(Boolean).join(" · ");
+        el("message-reason").textContent = m.decision || "";
+        el("message-reason").hidden = !m.decision;
+        el("message-body").textContent = m.body;
+        openMessageView(async () => {
+          await api("linkedin-dm/approve",{id:m.touch_id,url:m.linkedin_recipient,body:m.body});
+          await refresh(c.id);
+        });
+      }));
+    }
+    if (!m.exclusion && c.planner_prompts) {
+      const previewAction = button("Prévia da próxima ação", async () => {
+        previewAction.disabled = true;
+        try {
+          const result = await api("preview",{journey:c.id,person:m.person});
+          if (campaign()?.id !== c.id || !previewAction.isConnected) return;
+          el("message-title").textContent = result.subject || actionNames[result.action];
+          el("message-meta").textContent = [m.full_name,"Prévia",actionNames[result.action],result.earliest && date(result.earliest)].filter(Boolean).join(" · ");
+          el("message-reason").textContent = result.reason;
+          el("message-reason").hidden = false;
+          el("message-body").textContent = result.body || "";
+          openMessageView();
+        } finally {
+          previewAction.disabled = false;
+        }
+      });
+      details.append(previewAction);
+    }
     if (m.state === "review" && !reply && !m.exclusion) {
       details.append(button("Retomar contato automático", async () => {
         await api("member", { journey: c.id, person: m.person });
@@ -315,8 +407,10 @@ function renderAudience(c) {
       }));
     }
 
-    if (m.delivery === "uncertain")
+    if (m.delivery === "uncertain") {
+      if (m.channel === "linkedin_dm") details.append(node("p", "Aguardando confirmação do envio pelo serviço de campanha."));
       for (const sent of [true, false]) {
+        if (sent && m.channel === "linkedin_dm") continue;
         details.append(
           button(
             sent
@@ -339,6 +433,7 @@ function renderAudience(c) {
           ),
         );
       }
+    }
     el("audience").append(a);
   }
 }
@@ -382,42 +477,70 @@ async function block(person) {
   el("people").replaceChildren();
   await refresh();
 }
+const attribution = setupAttribution({ el, api, run, node, button });
+const areas = [
+  { nav: el("outreach-nav"), element: el("outreach-area"), refresh },
+  { nav: el("attribution-nav"), element: el("attribution-area"), refresh: attribution.refresh },
+];
+async function showArea() {
+  const selected = location.pathname === "/atribuicao" ? areas[1] : areas[0];
+  for (const area of areas) {
+    area.element.hidden = area !== selected;
+    if (area === selected) area.nav.setAttribute("aria-current", "page");
+    else area.nav.removeAttribute("aria-current");
+  }
+  el("mode").hidden = selected !== areas[0];
+  await selected.refresh();
+}
+for (const area of areas) {
+  area.nav.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (location.pathname !== area.nav.pathname) history.pushState(null, "", area.nav.pathname);
+    run(showArea)();
+  });
+}
+window.addEventListener("popstate", () => { if (token) run(showArea)(); });
 el("login").onsubmit = run(async () => {
   const form = el("login");
   token = (await api("login", Object.fromEntries(new FormData(form)))).token;
   form.reset();
-  await refresh();
   form.hidden = true;
   el("panel").hidden = false;
   el("logout").hidden = false;
+  await showArea();
 });
 el("logout").onclick = () => location.reload();
 el("campaign").onchange = render;
+el("use-planner-prompts").onchange = () => {
+  el("planner-prompts").hidden = !el("use-planner-prompts").checked;
+};
 el("setup").onsubmit = run(async () => {
+  const c = campaign();
+  const emailMax = Number(el("email-max").value), whatsappMax = Number(el("whatsapp-max").value);
+  const useLegacyLimit = c?.max_attempts != null && emailMax === Math.ceil(c.max_attempts / 2) && whatsappMax === Math.floor(c.max_attempts / 2);
   const saved = await api("configure", {
     name: el("campaign-name").value,
     campaign: el("campaign").value,
     emailBrand: el("email-brand").value,
     brief: el("brief").value,
-    emailMax: Number(el("email-max").value),
-    whatsappMax: Number(el("whatsapp-max").value),
+    ...(useLegacyLimit ? {max:c.max_attempts} : {emailMax,whatsappMax}),
+    plannerPrompts: el("use-planner-prompts").checked
+      ? Object.fromEntries(Object.entries(promptFields).map(([key,id]) => [key,el(id).value])) : null,
+    linkedinDmEnabled: el("use-planner-prompts").checked && el("linkedin-dm-enabled").checked,
     days: Number(el("days").value),
   });
   await refresh(saved.id);
 });
-el("active").onclick = run(async () => {
+async function activate(active, preview) {
   const c = campaign();
-  if (
-    !c.active &&
-    state.live &&
-    !confirm(
-      "Authorize unattended delivery to eligible campaign members under these settings?",
-    )
-  )
-    return;
-  await api("active", { journey: c.id, active: !c.active });
+  if (active && !preview && !confirm("Authorize unattended delivery to eligible campaign members under these settings?")) return;
+  await api("active", { journey:c.id, active, preview, revision:c.planner_revision });
   await refresh();
-});
+}
+el("active").onclick = run(() => activate(!campaign().active, !state.live));
+el("preview-active").onclick = run(() => activate(true, true));
+el("authorize-active").onclick = run(() => activate(true, false));
 el("searchForm").onsubmit = run(async () => {
   const people = await api("people", { search: el("search").value });
   el("people").replaceChildren(
@@ -438,6 +561,7 @@ function renderPacing() {
   const p = state.pacing;
   fields.EMAIL_LIMIT.value = p.email;
   fields.WHATSAPP_LIMIT.value = p.whatsapp;
+  fields.LINKEDIN_DM_DAILY_LIMIT.value = p.linkedin_dm;
   fields.DAILY_LIMIT.value = p.daily;
   fields.EMAIL_HOURLY_LIMIT.value = p.hourly.email;
   fields.WHATSAPP_HOURLY_LIMIT.value = p.hourly.whatsapp;

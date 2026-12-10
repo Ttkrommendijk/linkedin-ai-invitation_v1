@@ -1,0 +1,13 @@
+[Unit]
+Description=Sign in to LinkedIn for campaign profile refresh
+After=lef-display.service
+Requires=lef-display.service
+Conflicts=lef-profile-refresh.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/projects/.lef-runtime/config/application.env
+ExecStart=%h/projects/.lef-runtime/current/venv/bin/python %h/.local/share/lef-profile/linkedin_refresh.py --sign-in
+ExecStartPost=/usr/bin/systemctl --user enable --now lef-profile-refresh.timer
+UMask=0077
+TimeoutStartSec=11min

@@ -104,6 +104,7 @@ export async function sendEmail() {
       join lef_journey.sender s on s.owner_user_id=j.owner_id and s.enabled and s.webhook_ready and ($3::text is null or lower(trim(s.reply_to))=$3)
       join public.linkedin_invitations p on p.id=t.person and p.uuid=j.owner_id and p.archived=false and lower(trim(p.email))=t.destination and not (${gmailAddressSQL})
       where t.id=$1 and j.owner_id=$2 and j.active and j.authorized_at is not null and m.state='active'
+      and t.planner_revision=j.planner_revision
       and m.withdrawn_at is null and ${belowAttemptLimitSQL} and t.state='dispatching'
       and lef_journey.email_available(j.id,t.person,t.destination)
       returning *`,

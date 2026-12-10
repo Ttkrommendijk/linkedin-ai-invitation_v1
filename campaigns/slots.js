@@ -21,9 +21,10 @@ export function slotPlanner(policy, bookings = [], random = Math.random) {
   for (const b of bookings) record(b, local(b.at).day);
   const width = (policy.end - policy.start) * 60;
   return (channel, person, earliest, book = true) => {
-    const cap = Math.min(policy[channel], policy.daily);
+    const separate = channel === "linkedin_dm";
+    const cap = separate ? policy[channel] : Math.min(policy[channel], policy.daily);
     if (!cap) return null;
-    const hourly = policy.hourly[channel];
+    const hourly = policy.hourly[channel] ?? Infinity;
     // Vary the separation for this channel. The rolling count below is the hard limit.
     const channelGap = Math.max(policy.gap*minute, Math.round((0.65+0.3*random())*60*minute/hourly));
     let time = Math.ceil(earliest.getTime()/1000)*1000;
@@ -35,7 +36,8 @@ export function slotPlanner(policy, bookings = [], random = Math.random) {
       }
       const day = days.get(l.day) || [];
       const same = day.filter(b => b.channel === channel);
-      if (day.length >= policy.daily || same.length >= cap || day.some(b => b.person === person)) {
+      if ((!separate && day.filter(b => b.channel !== "linkedin_dm").length >= policy.daily) ||
+          same.length >= cap || day.some(b => b.person === person)) {
         time += (width - l.offset) * minute;
         continue;
       }

@@ -26,11 +26,22 @@ export function renderEmail(row, publicUrl) {
   const unsubscribe = `${publicUrl}/unsubscribe?token=${row.unsubscribe_token}`;
   const footer = row.is_test ? '' : `\n\nPara não receber mais emails da LEF: ${unsubscribe}`;
   const parts = row.message_key?.startsWith('journey/') ? row.body_text.split(/\*\*([^*\r\n]+)\*\*/g) : [row.body_text];
-  const plain = parts.join('') + footer;
+  const campaign = row.message_key?.startsWith('journey/');
+  const shortlink = /\[([^\[\]\r\n]{1,120})\]\((https:\/\/lef\.tec\.br\/go\/[a-z0-9-]{3,32})\)/g;
+  const plain = (campaign ? parts.join('').replace(shortlink, '$1 ($2)') : parts.join('')) + footer;
   // Only HTTPS URLs become links. Everything else remains escaped literal text.
   const format = value => escapeHtml(value).replace(/https:\/\/[^\s<>]+/g, url => `<a href="${url}">${url}</a>`).replace(/\n/g, '<br>');
+  function linked(value) {
+    if (!campaign) return format(value);
+    let result = '', end = 0;
+    for (const m of value.matchAll(shortlink)) {
+      result += format(value.slice(end, m.index)) + '<a href="' + m[2] + '">' + escapeHtml(m[1]) + '</a>';
+      end = m.index + m[0].length;
+    }
+    return result + format(value.slice(end));
+  }
   const html = '<div style="font-family:Arial,sans-serif;line-height:1.5">' +
-    parts.map((part,i) => i % 2 ? '<strong>'+format(part)+'</strong>' : format(part)).join('') + format(footer) + '</div>';
+    parts.map((part,i) => i % 2 ? '<strong>'+linked(part)+'</strong>' : linked(part)).join('') + format(footer) + '</div>';
   return { from: row.from_address, to: [row.recipient], reply_to: row.reply_to, subject: row.subject, text: plain, html,
     tags: [{ name: 'lef_email_id', value: row.id }],
     ...(row.is_test ? {} : { headers: { 'List-Unsubscribe': `<${unsubscribe}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }),

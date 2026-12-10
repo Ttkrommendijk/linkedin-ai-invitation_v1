@@ -1,0 +1,10 @@
+[Unit]
+Description=Check campaign LinkedIn delivery and replies
+
+[Timer]
+OnStartupSec=15
+OnUnitInactiveSec=25
+AccuracySec=2
+
+[Install]
+WantedBy=timers.target

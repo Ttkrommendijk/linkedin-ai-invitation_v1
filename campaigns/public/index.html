@@ -31,10 +31,16 @@
       ><button>Sign in</button>
     </form>
     <section id="panel" hidden>
+      <nav class="campaign-areas" aria-label="Áreas de Campaigns">
+        <a href="/prospeccao" id="outreach-nav">Prospecção</a>
+        <a href="/atribuicao" id="attribution-nav">Links e atribuição</a>
+      </nav>
+      <div id="outreach-area" hidden>
       <label>Campaign<select id="campaign"></select></label>
       <div role="tablist" aria-label="Campaign views">
         <button type="button" role="tab" id="settings-tab" aria-controls="settings-panel" aria-selected="true">Campaign settings</button>
         <button type="button" role="tab" id="persons-tab" aria-controls="persons-panel" aria-selected="false" tabindex="-1">Pessoas</button>
+        <button type="button" role="tab" id="configuration-tab" aria-controls="configuration-panel" aria-selected="false" tabindex="-1">Configuration</button>
       </div>
       <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab">
       <form id="setup">
@@ -55,6 +61,16 @@
             maxlength="4000"
           ></textarea>
         </label>
+        <label class="inline-check"><input type="checkbox" id="use-planner-prompts"> Use separate campaign prompts</label>
+        <div id="planner-prompts" hidden>
+          <p>Leave a prompt blank to use the campaign's default guidance.</p>
+          <label>Next-action strategy<textarea id="strategy-prompt" rows="3" maxlength="4000"></textarea></label>
+          <label>Email objective and template guidance<textarea id="email-prompt" rows="3" maxlength="4000"></textarea></label>
+          <label>WhatsApp objective and message guidance<textarea id="whatsapp-prompt" rows="3" maxlength="4000"></textarea></label>
+          <label class="inline-check"><input type="checkbox" id="linkedin-dm-enabled"> Enable LinkedIn DMs</label>
+          <label>LinkedIn message guidance<textarea id="linkedin-dm-prompt" rows="3" maxlength="4000"></textarea></label>
+          <p>Let the planner propose first messages to existing connections. Approve each draft in Pessoas before sending.</p>
+        </div>
         <div class="pair">
           <label>Max emails per person<input id="email-max" type="number" min="0" max="20" required></label>
           <label>Max WhatsApp messages per person<input id="whatsapp-max" type="number" min="0" max="20" required></label>
@@ -71,17 +87,22 @@
               required
           /></label>
         </div>
-        <button>Salvar campanha</button
-        ><button id="active" type="button" hidden></button>
+        <button>Salvar campanha</button>
+        <button id="active" type="button" hidden></button>
+        <button id="preview-active" type="button" hidden>Activate preview</button>
+        <button id="authorize-active" type="button" hidden>Authorize campaign sends</button>
       </form>
+      </div>
+      <div role="tabpanel" id="configuration-panel" aria-labelledby="configuration-tab" hidden>
       <form id="pacing">
         <h2>Daily sending limits</h2>
         <p>These limits apply across all campaigns. Set a channel to 0 to pause sends through it.</p>
         <div class="pair">
-          <label>Emails per day<input type="number" name="EMAIL_LIMIT" min="0" max="20" required></label>
+          <label>Emails per day<input type="number" name="EMAIL_LIMIT" min="0" max="40" required></label>
           <label>WhatsApp messages per day<input type="number" name="WHATSAPP_LIMIT" min="0" max="20" required></label>
         </div>
         <label>Combined daily limit<input type="number" name="DAILY_LIMIT" min="1" max="40" required></label>
+        <label>LinkedIn DMs per day<input type="number" name="LINKEDIN_DM_DAILY_LIMIT" min="0" max="20" required></label>
         <div class="pair">
           <label>Emails per hour<input type="number" name="EMAIL_HOURLY_LIMIT" min="1" max="40" required></label>
           <label>WhatsApp messages per hour<input type="number" name="WHATSAPP_HOURLY_LIMIT" min="1" max="40" required></label>
@@ -112,11 +133,12 @@
         <div class="people-heading"><h2 id="people-total">Pessoas</h2><button id="refresh-audience" type="button" aria-label="Atualizar lista" title="Atualizar lista"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button></div>
         <small id="refresh-result" role="status" aria-live="polite"></small>
         <div id="people-summary" class="people-summary"></div>
+        <dl id="next-messages" class="next-messages" aria-label="Próximas mensagens por canal"></dl>
         <div class="people-tools">
         <details><summary>Adicionar pessoas</summary><form id="enrollment">
         <label>Nome<input name="name" type="search"></label><label>Empresa<input name="company" type="search"></label>
         <label>Tag<select name="tag" id="audience-tag"></select></label>
-        <label>Canal disponível<select name="channel"><option value="">Todos</option><option value="email">E-mail</option><option value="whatsapp">WhatsApp</option></select></label>
+        <label>Canal disponível<select name="channel"><option value="">Todos</option><option value="email">E-mail</option><option value="whatsapp">WhatsApp</option><option value="linkedin_dm">LinkedIn</option></select></label>
         <button>Buscar pessoas</button></form><div id="matches"></div></details>
         <details><summary>Filtrar e ordenar</summary>
         <div class="audience-controls">
@@ -139,12 +161,107 @@
         <div id="people"></div>
       </form>
       </div>
+      </div>
+      <section id="attribution-area" hidden aria-labelledby="attribution-title">
+        <div class="attribution-heading">
+          <h2 id="attribution-title">Links e atribuição</h2>
+          <button id="new-link" type="button">Criar link</button>
+        </div>
+        <form id="link-create" hidden>
+          <h3>Novo link</h3>
+          <label>Nome do link<input name="display_name" maxlength="160" required></label>
+          <label>Campanha<select name="campaign_id"></select></label>
+          <fieldset id="link-new-campaign">
+            <legend>Nova campanha</legend>
+            <label>Nome da campanha<input name="campaign_name" maxlength="160" required></label>
+            <label>UTM campaign<input name="campaign_slug" maxlength="120" pattern="[a-z0-9]+(_[a-z0-9]+)*" required></label>
+            <label>Objetivo<textarea name="objective" maxlength="1000" rows="2"></textarea></label>
+          </fieldset>
+          <label id="link-publication-select">Publicação<select name="publication_id"></select></label>
+          <fieldset id="link-new-publication">
+            <legend>Nova publicação</legend>
+            <label>Nome da publicação<input name="publication_label" maxlength="160" required></label>
+            <div class="pair">
+              <label>Canal<select name="channel">
+                <option value="linkedin">LinkedIn</option><option value="instagram">Instagram</option>
+                <option value="youtube">YouTube</option><option value="whatsapp">WhatsApp</option>
+                <option value="lef_newsletter">Newsletter</option>
+                <option value="google">Google Ads</option><option value="website">Website</option>
+                <option value="lef_academy">Academy</option>
+              </select></label>
+              <label>Tipo de perfil<select name="profile_type"><option value="personal">Pessoal</option><option value="corporate">Corporativo</option></select></label>
+            </div>
+            <label>Nome do perfil<input name="profile_label" maxlength="160" required></label>
+            <div class="pair">
+              <label>Formato da publicação<input name="format" maxlength="80" placeholder="Ex.: mensagem ou vídeo" required></label>
+              <label>Modo de publicação<select name="method"><option value="manual">Manual</option><option value="scheduled">Agendada</option></select></label>
+            </div>
+            <label>Tema ou artigo<input name="topic" maxlength="160"></label>
+          </fieldset>
+          <label>Página que o link abre<input name="destination_url" type="url" maxlength="1800" placeholder="https://…" required></label>
+          <div class="pair">
+            <label>Origem do acesso (UTM source)<select name="utm_source"></select></label>
+            <label>Tipo de tráfego (UTM medium)<select name="utm_medium"></select></label>
+          </div>
+          <label>Identificação da mensagem (UTM content)<input name="utm_content" maxlength="120" pattern="[a-z0-9]+((_|-)[a-z0-9]+)*" placeholder="Ex.: teclide-governanca-ia" title="Use letras minúsculas, números, hífens ou sublinhados." autocapitalize="none" required></label>
+          <details>
+            <summary>Opções avançadas</summary>
+            <div class="pair">
+              <label>Código curto<input name="code" placeholder="Gerado automaticamente" maxlength="32"></label>
+              <label>Expiração no horário local<input name="expires_at" type="datetime-local"></label>
+            </div>
+            <label>Palavra-chave de anúncio (UTM term)<input name="utm_term" maxlength="120" pattern="[a-z0-9]+(_[a-z0-9]+)*"></label>
+          </details>
+          <button>Salvar link</button><button id="cancel-link" type="button" class="secondary-button">Cancelar</button>
+        </form>
+        <form id="link-edit" hidden>
+          <h3 id="link-edit-title">Editar link</h3>
+          <label>Nome do link<input name="display_name" maxlength="160" required></label>
+          <p id="link-edit-context"></p>
+          <label>URL curta<input name="short_url" readonly></label>
+          <label>URL de destino<input name="destination_url" type="url" maxlength="1800" required></label>
+          <label>Expiração no horário local<input name="expires_at" type="datetime-local"></label>
+          <label class="attribution-check"><input name="active" type="checkbox"> Ativar redirecionamento</label>
+          <p id="link-edit-utm"></p>
+          <a id="link-preview" target="_blank" rel="noopener noreferrer">Prévia do destino</a>
+          <button id="copy-short-url" type="button" class="secondary-button">Copiar URL curta</button>
+          <button>Salvar alterações</button><button id="close-link" type="button" class="secondary-button">Fechar</button>
+        </form>
+        <div id="links-list-panel">
+          <div class="link-controls">
+            <button type="button" id="toggle-link-filters" class="secondary-button" aria-expanded="false" aria-controls="link-filters">Filtros</button>
+            <label class="link-sort"><span>Ordenar por</span><select id="link-sort"><option value="newest">Mais recentes</option><option value="oldest">Mais antigos</option><option value="most">Mais acessos (90 dias)</option><option value="least">Menos acessos (90 dias)</option></select></label>
+            <button type="button" class="secondary-button" id="refresh-links" aria-label="Atualizar acessos" title="Atualizar acessos">↻</button>
+          </div>
+          <div id="link-filters" hidden>
+            <label>Campanha<select id="link-campaign-filter"></select></label>
+            <label>Origem do acesso<select id="link-source-filter"></select></label>
+            <label>Destino<input type="search" id="link-destination-filter" placeholder="Domínio ou página"></label>
+            <button type="button" class="secondary-button" id="clear-link-filters">Limpar filtros</button>
+          </div>
+          <div id="short-links"></div>
+          <button id="more-links" type="button" class="secondary-button" hidden>Mais links</button>
+        </div>
+        <details id="marketing-campaigns">
+          <summary>Campanhas de marketing</summary>
+          <div id="marketing-campaign-list"></div>
+          <form id="marketing-campaign-form">
+            <label>Nome da campanha<input name="name" maxlength="160" required></label>
+            <label>UTM campaign<input name="slug" maxlength="120" pattern="[a-z0-9]+(_[a-z0-9]+)*" required></label>
+            <label>Objetivo<textarea name="objective" maxlength="1000" rows="2"></textarea></label>
+            <button>Criar campanha</button>
+          </form>
+        </details>
+      </section>
     </section>
     <dialog id="message-view" aria-labelledby="message-title">
       <form method="dialog"><button aria-label="Fechar">×</button></form>
       <h2 id="message-title"></h2>
       <p id="message-meta"></p>
+      <p id="message-reason" hidden></p>
       <p id="message-body"></p>
+      <button id="approve-linkedin-dm" type="button" hidden>Aprovar esta DM do LinkedIn</button>
+      <p id="message-approval-status" role="status"></p>
     </dialog>
     <p role="status" id="status"></p>
   </main>

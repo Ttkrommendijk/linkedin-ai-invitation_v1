@@ -6,14 +6,21 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { pool, required, owner, locked, rows, one } from "./db.js";
-import { claim, finish, inbound, exclude, shortlists, sendingPolicy, belowAttemptLimitSQL } from "./journey.js";
+import { profileBridge } from "./profile-refresh.js";
+import { claim, finish, inbound, exclude, shortlists, sendingPolicy, belowAttemptLimitSQL, readPreviewInputs, previewFromInputs } from "./journey.js";
 import { rebuildQueue } from "./slots.js";
 import { phone, limits, liveDeliveryEnabled } from "./policy.js";
 import { manualRequest, claimManual, manualBridge } from "./manual-whatsapp.js";
+import { AttributionError, attributionPath, authorizeResolver, manageAttribution, resolveAttribution, resolvePath } from "./attribution.js";
+import { approveLinkedinDm, linkedinApproved, linkedinDm } from "./linkedin-dm.js";
 
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/prospeccao", ["index.html", "text/html; charset=utf-8"]],
+  ["/atribuicao", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/attribution.js", ["attribution.js", "text/javascript; charset=utf-8"]],
+  ["/attribution-options.js", ["attribution-options.js", "text/javascript; charset=utf-8"]],
   ["/style.css", ["style.css", "text/css"]],
   ["/camp.webmanifest", ["camp.webmanifest", "application/manifest+json"]],
   ...[32, 180, 192, 512].map(size => {
@@ -47,7 +54,8 @@ async function data(req, maximumBytes = 32000) {
 async function dashboard(db) {
   const campaigns = await rows(
     db,
-    `select j.id as campaign_id,j.name as campaign_name,j.id,j.active,j.authorized_at,j.email_brand,j.brief,j.max_attempts,j.email_max,j.whatsapp_max,j.min_days
+    `select j.id as campaign_id,j.name as campaign_name,j.id,j.active,j.authorized_at,j.email_brand,j.brief,j.max_attempts,j.email_max,j.whatsapp_max,j.min_days,
+    j.planner_prompts,j.planner_revision,j.linkedin_dm_enabled
     from lef_journey.campaign j where j.owner_id=$1 order by j.name,j.id`,
     [owner()],
   );
@@ -80,7 +88,10 @@ async function dashboard(db) {
     case when not lef_journey.email_available(j.id,p.id,p.email)
       then coalesce(x.reason,case when opt.unsubscribed then 'Unsubscribed' end) end as exclusion,
     opt.unsubscribed as whatsapp_opt_out,
-    (not lef_journey.email_available(j.id,p.id,p.email) and (opt.unsubscribed or coalesce(not x.crm_pause,false))) as outreach_locked,t.id as touch_id,t.channel,t.subject,t.body,t.state as delivery,t.due as scheduled,t.reason as decision
+    (not lef_journey.email_available(j.id,p.id,p.email) and (opt.unsubscribed or coalesce(not x.crm_pause,false))) as outreach_locked,t.id as touch_id,t.channel,t.subject,t.body,t.state as delivery,t.due as scheduled,t.reason as decision,
+    case when t.channel='linkedin_dm' then t.destination end as linkedin_recipient,
+    case when t.channel='linkedin_dm' then ${linkedinApproved} else false end as linkedin_approved,
+    case when m.planner_decision->>'revision'=j.planner_revision::text and m.planner_decision->>'reason'=m.reason then m.planner_decision end as planner_decision
     from lef_journey.member m join lef_journey.campaign j on j.id=m.journey join public.linkedin_invitations p on p.id=m.person and p.uuid=j.owner_id
     left join lef_journey.exclusion x on x.owner_id=j.owner_id and x.person=p.id
     cross join lateral(select exists(select 1 from public.crm_email_suppressions s where s.owner_user_id=p.uuid and s.reason='unsubscribe'
@@ -101,6 +112,7 @@ async function dashboard(db) {
 }
 async function operator(path, b, userId) {
   return locked(async (db) => {
+    if (path === "/api/linkedin-dm/approve") return approveLinkedinDm(db,b);
     if (path === "/api/manual-whatsapp") {
       if (["senders","pair"].includes(b.action)) return senderSettings(db,userId,b);
       return manualRequest(db,b,userId);
@@ -124,6 +136,7 @@ async function operator(path, b, userId) {
       settings.EMAIL_HOURLY_LIMIT = b.EMAIL_HOURLY_LIMIT ?? previous.hourly.email;
       settings.WHATSAPP_HOURLY_LIMIT = b.WHATSAPP_HOURLY_LIMIT ?? previous.hourly.whatsapp;
       settings.SEND_DAYS = b.SEND_DAYS === undefined ? previous.days : b.SEND_DAYS;
+      settings.LINKEDIN_DM_DAILY_LIMIT = b.LINKEDIN_DM_DAILY_LIMIT ?? previous.linkedin_dm;
       const policy = limits({ ...process.env, ...settings });
       await db.query(
         "insert into lef_journey.pacing values($1,$2) on conflict(owner_id) do update set settings=excluded.settings",
@@ -159,19 +172,35 @@ async function operator(path, b, userId) {
       const name = String(b.name || "").trim();
       check(name.length > 0 && name.length <= 160, "Provide a campaign name");
       check(Number.isInteger(b.days) && b.days >= 1 && b.days <= 90, "Invalid spacing");
-      const values = [owner(), name, b.brief, split ? null : b.max, b.days, b.emailMax, b.whatsappMax];
+      const values = [owner(), name, b.brief, split ? null : b.max, b.days, split ? b.emailMax : null, split ? b.whatsappMax : null];
+      let prompts = b.plannerPrompts;
+      if (prompts != null) {
+        const fields = ["strategy","email","whatsapp"];
+        check(fields.every(key => typeof prompts[key] === "string" && prompts[key].length <= 4000), "Each prompt must have at most 4000 characters");
+        check(prompts.linkedin_dm === undefined || typeof prompts.linkedin_dm === "string" && prompts.linkedin_dm.length <= 4000,"Invalid LinkedIn prompt");
+        if (prompts.linkedin_dm?.trim()) fields.push("linkedin_dm");
+        prompts = Object.fromEntries(fields.map(key => [key,prompts[key].trim()]));
+      }
+      check(b.linkedinDmEnabled === undefined || typeof b.linkedinDmEnabled === "boolean", "Invalid LinkedIn setting");
       const brand = b.emailBrand || null;
       check(!brand || ["ServiceFlow","LEF Brasil"].includes(brand), "Unknown brand");
-      if (!b.campaign) return one(db,`insert into lef_journey.campaign(owner_id,name,brief,max_attempts,min_days,email_max,whatsapp_max,email_brand)
-        values($1,$2,$3,$4,$5,$6,$7,$8) returning id`, [...values,brand]);
+      if (!b.campaign) return one(db,`insert into lef_journey.campaign(owner_id,name,brief,max_attempts,min_days,email_max,whatsapp_max,email_brand,planner_prompts,linkedin_dm_enabled)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`, [...values,brand,prompts ?? null,!!b.linkedinDmEnabled]);
       const old = await one(db,"select * from lef_journey.campaign where owner_id=$1 and id=$2",[owner(),b.campaign]);
       check(old,"Campaign unavailable");
       const nextBrand = b.emailBrand === undefined ? old.email_brand : brand;
-      const changed = nextBrand !== old.email_brand || old.brief !== b.brief || old.min_days !== b.days || old.max_attempts !== values[3] ||
-        old.email_max !== b.emailMax || old.whatsapp_max !== b.whatsappMax;
-      await db.query(`update lef_journey.campaign set email_brand=$10,name=$2,brief=$3,max_attempts=$4,min_days=$5,email_max=$6,whatsapp_max=$7,
-        active=active and not $9,authorized_at=case when $9 then null else authorized_at end where owner_id=$1 and id=$8`, [...values,old.id,changed,nextBrand]);
-      if (changed) await db.query("update lef_journey.touch set state='cancelled' where journey=$1 and state='queued'",[old.id]);
+      const {changed} = await one(db,`update lef_journey.campaign set email_brand=$9,name=$2,brief=$3,max_attempts=$4,min_days=$5,email_max=$6,whatsapp_max=$7,
+        planner_prompts=$10,linkedin_dm_enabled=$11,planner_revision=planner_revision+change.changed::int,
+        active=active and not change.changed,authorized_at=case when change.changed then null else authorized_at end
+        from (select row($9::text,$3::text,$5::int,$4::int,$6::int,$7::int,$10::jsonb,$11::boolean)
+          is distinct from row(email_brand,brief,min_days,max_attempts,email_max,whatsapp_max,planner_prompts,linkedin_dm_enabled) as changed
+          from lef_journey.campaign where owner_id=$1 and id=$8) change
+        where owner_id=$1 and id=$8 returning change.changed`, [...values,old.id,nextBrand,prompts === undefined ? old.planner_prompts : prompts,b.linkedinDmEnabled ?? old.linkedin_dm_enabled]);
+      if (changed) await db.query(`with cancelled as (
+        update lef_journey.touch set state='cancelled' where journey=$1 and state='queued' returning person
+      ) update lef_journey.member set due=least(due,now()),reason='',planner_decision=null
+        where journey=$1 and state='active' and withdrawn_at is null and
+        (person in (select person from cancelled) or planner_decision->>'reason'=reason)`,[old.id]);
       return {id:old.id};
     }
     const j = await one(
@@ -188,29 +217,35 @@ async function operator(path, b, userId) {
     }
     if (path === "/api/active") {
       check(typeof b.active === "boolean", "Invalid campaign state");
+      check(b.preview === undefined || typeof b.preview === "boolean", "Invalid preview setting");
+      check(!b.active || b.revision === undefined || b.revision === j.planner_revision, "Campaign settings changed. Refresh before activating");
+      const live = liveDeliveryEnabled() && !b.preview;
       await db.query(
-        "insert into lef_journey.authorization(journey,owner_id,brief,max_attempts,min_days,live,active,email_max,whatsapp_max) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        "insert into lef_journey.authorization(journey,owner_id,brief,max_attempts,min_days,live,active,email_max,whatsapp_max,planner_prompts,planner_revision,linkedin_dm_enabled) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         [
           j.id,
           owner(),
           j.brief,
           j.max_attempts,
           j.min_days,
-          liveDeliveryEnabled(),
+          live,
           b.active,
           j.email_max,
           j.whatsapp_max,
+          j.planner_prompts,
+          j.planner_revision,
+          j.linkedin_dm_enabled,
         ],
       );
       await db.query(
         "update lef_journey.campaign set active=$2,authorized_at=case when $2 and $3 then now() else null end where id=$1",
-        [j.id, b.active, liveDeliveryEnabled()],
+        [j.id, b.active, live],
       );
       return {};
     }
     if (path === "/api/member") {
       await db.query(
-        "update lef_journey.member set state='active',reason='',due=now() where journey=$1 and person=$2",
+        "update lef_journey.member set state='active',reason='',due=now(),planner_decision=null where journey=$1 and person=$2",
         [j.id,b.person],
       );
       await db.query(
@@ -230,6 +265,7 @@ async function operator(path, b, userId) {
         "Reconciliation evidence required",
       );
       if (b.sent === true) {
+        check(t.channel !== "linkedin_dm", "LinkedIn campaign worker confirmation required");
         check(
           typeof b.provider === "string" && b.provider.trim(),
           "Provider reference required",
@@ -268,6 +304,8 @@ async function operator(path, b, userId) {
   });
 }
 async function bridge(path, b) {
+  if (path.startsWith("/bridge/linkedin-dm/")) return locked(db => linkedinDm(db,path.slice("/bridge/linkedin-dm/".length),b));
+  if (path.startsWith('/bridge/profile/')) return locked(db => profileBridge(db,path.slice('/bridge/profile/'.length),b));
   if (path === "/bridge/claim") {
     await locked((db) =>
       db.query(
@@ -308,6 +346,7 @@ async function bridge(path, b) {
         `select 1 from lef_journey.touch t join lef_journey.member m on m.journey=t.journey and m.person=t.person
         join lef_journey.campaign j on j.id=t.journey join public.linkedin_invitations p on p.id=m.person and p.uuid=j.owner_id and p.archived=false
         where t.id=$1 and j.owner_id=$2 and j.active and j.authorized_at is not null and t.state='dispatching' and ${belowAttemptLimitSQL} and t.channel='whatsapp'
+        and t.planner_revision=j.planner_revision
         and not lef_journey.requires_first_email(t.journey,t.person)
         and t.claimed>now()-interval '1 minute' and m.state='active' and lef_journey.whatsapp_phone(p.phone)=t.destination
         and m.withdrawn_at is null
@@ -351,7 +390,9 @@ async function bridge(path, b) {
   });
 }
 export const server = http.createServer(async (req, res) => {
-  const path = new URL(req.url, "http://localhost").pathname;
+  const url = new URL(req.url, "http://localhost"),
+    path = url.pathname,
+    attribution = path.startsWith(attributionPath);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader(
@@ -363,6 +404,20 @@ export const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
   try {
+    if (path === resolvePath) {
+      if (req.method !== "POST") {
+        res.setHeader("Allow", "POST");
+        return json(405, { error: "Method not allowed" });
+      }
+      const header = req.headers.authorization || "";
+      if (!header) return json(401, { error: "Unauthorized" });
+      const body = await data(req, 2048);
+      if (!(await authorizeResolver(header, body, pool, owner()))) return json(401, { error: "Unauthorized" });
+      const resolution = await resolveAttribution(owner(), body);
+      json(200, { destination: resolution.destination });
+      resolution.record?.();
+      return;
+    }
     if (path.startsWith("/confirm-email/")) return await confirmation(req,res,path);
     if (req.method === "GET" && assets.has(path)) {
       const [file, contentType] = assets.get(path);
@@ -374,8 +429,10 @@ export const server = http.createServer(async (req, res) => {
       );
       return;
     }
-    if (req.method !== "POST") return json(404, { error: "Unknown route" });
-    const b = await data(req, path.startsWith("/website-inquiry/") ? 128000 : 32000),
+    if (req.method !== "POST" && !(attribution && ["GET", "PATCH"].includes(req.method))) {
+      return json(404, { error: "Unknown route" });
+    }
+    const b = await data(req, path.startsWith("/website-inquiry/") || path === "/api/configure" || path === "/bridge/linkedin-dm/replies" ? 512000 : 32000),
       token = (req.headers.authorization || "").replace(/^Bearer /, "");
     if (path.startsWith("/website-inquiry/")) {
       const [status,body] = await receiveInquiry(path.slice("/website-inquiry/".length),token,b);
@@ -419,6 +476,21 @@ export const server = http.createServer(async (req, res) => {
       user = login ? info.user : info;
     if (user?.id !== owner() || !user.email_confirmed_at)
       return json(403, { error: "CRM owner access required" });
+    if (path === "/api/preview") {
+      const item = await locked(db => readPreviewInputs(db,b.journey,b.person));
+      const result = await previewFromInputs(item);
+      const current = await locked(db => one(db,`select 1 from lef_journey.campaign j
+        join lef_journey.member m on m.journey=j.id
+        where j.owner_id=$1 and j.id=$2 and m.person=$3 and m.withdrawn_at is null
+        and j.planner_revision=$4 and m.state=$5 and m.reason=$6`,
+        [owner(),b.journey,b.person,item.c.planner_revision,item.c.state,item.c.reason]));
+      check(current,"Campaign or contact changed. Generate the preview again");
+      return json(200,result);
+    }
+    if (attribution) {
+      const [status, result] = await manageAttribution(pool, user.id, req.method, url, b);
+      return json(status, result);
+    }
     if (path === "/api/outreach") {
       check(typeof b.enabled === "boolean" && typeof b.person === "string", "Invalid contact switch");
       const result = await fetch(required("SUPABASE_URL") + "/rest/v1/rpc/crm_automatic_outreach", {
@@ -432,8 +504,13 @@ export const server = http.createServer(async (req, res) => {
     }
     json(200, login ? { token: info.access_token } : await operator(path, b, user.id));
   } catch (error) {
+    if (error instanceof AttributionError) return json(error.status, { error: error.message });
     console.error("Campaign request failed", path.split("/")[1], error.code || error.name);
+    if (path === resolvePath || attribution) {
+      const badInput = error instanceof SyntaxError || error.message === "Request too large";
+      return json(badInput ? 400 : 503, { error: badInput ? "Dados inválidos." : "Atribuição indisponível." });
+    }
     json(400, { error: "Operation failed. Check settings and input." });
   }
 });
-server.listen(Number(process.env.PORT || 3000));
+server.listen(Number(process.env.PORT || 3000), process.env.BIND_HOST);

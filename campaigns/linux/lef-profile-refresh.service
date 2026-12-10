@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh one campaign LinkedIn profile
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/projects/.lef-runtime/config/application.env
+EnvironmentFile=%h/.local/share/lef-whatsapp/bridge.env
+ExecStart=%h/projects/.lef-runtime/current/venv/bin/python %h/.local/share/lef-profile/linkedin_refresh.py
+UMask=0077
+TimeoutStartSec=85
+TimeoutStopSec=5
+KillMode=control-group

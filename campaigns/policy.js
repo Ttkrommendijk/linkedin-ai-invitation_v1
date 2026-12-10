@@ -8,7 +8,21 @@ export const phone = (value) =>
   /^\+[1-9]\d{7,14}$/.test(String(value || "").replace(/[ ()-]/g, ""))
     ? String(value).replace(/[ ()-]/g, "")
     : "";
+export function linkedInProfile(value) {
+  try {
+    const url = new URL(value);
+    const profile = url.pathname.match(/^\/in\/([^/]+)\/?$/)?.[1];
+    if (url.protocol !== "https:" || url.username || url.password || url.port || !profile ||
+      !["www.linkedin.com","br.linkedin.com","linkedin.com"].includes(url.hostname)) return "";
+    const slug = decodeURIComponent(profile).normalize("NFC");
+    if (/[\\/\s?#]/.test(slug)) return "";
+    return "https://www.linkedin.com/in/" + encodeURIComponent(slug).replace(/[!'()*]/g, ch => "%" + ch.charCodeAt(0).toString(16).toUpperCase()) + "/";
+  } catch {
+    return "";
+  }
+}
 export function limits(env = process.env) {
+  const combinedDailyCeiling = 40;
   const num = (key, fallback, min, max) => {
     const n = Number(env[key] ?? fallback);
     if (!Number.isInteger(n) || n < min || n > max)
@@ -26,13 +40,14 @@ export function limits(env = process.env) {
     zone: env.CAMPAIGN_TIMEZONE || "America/Sao_Paulo",
     start,
     end,
-    daily: num("DAILY_LIMIT", 20, 1, 40),
+    daily: num("DAILY_LIMIT", 20, 1, combinedDailyCeiling),
     hourly: {
       email: num("EMAIL_HOURLY_LIMIT", 10, 1, 40),
       whatsapp: num("WHATSAPP_HOURLY_LIMIT", 10, 1, 40),
     },
-    email: num("EMAIL_LIMIT", 12, 0, 20),
+    email: num("EMAIL_LIMIT", 12, 0, combinedDailyCeiling),
     whatsapp: num("WHATSAPP_LIMIT", 8, 0, 20),
+    linkedin_dm: num("LINKEDIN_DM_DAILY_LIMIT", 0, 0, 20),
     gap: num("MIN_GAP_MINUTES", 12, 1, 240),
   };
 }
@@ -71,10 +86,10 @@ export function schedule(start, p, random = Math.random) {
   while (!workTime(new Date(t), p)) t += step;
   return new Date(t + delay);
 }
-export function decision(input, eligible) {
-  const { action, reason, subject, body, days } = input;
+export function nextAction(input, eligible, manualLinkedIn = false) {
+  const { action, reason, days } = input;
   if (
-    ![...eligible, "wait", "stop", "review", "linkedin"].includes(action) ||
+    ![...eligible, "wait", "stop", "review", ...(manualLinkedIn ? ["linkedin"] : [])].includes(action) ||
     typeof reason !== "string" ||
     !reason.trim() ||
     reason.length > 1200 ||
@@ -83,6 +98,12 @@ export function decision(input, eligible) {
     days > 365
   )
     throw Error("Invalid agent decision");
+  return { action, reason, days };
+}
+export function decision(input, eligible) {
+  const choice = nextAction(input, eligible, true);
+  const { action } = choice;
+  const { subject, body } = input;
   if (
     eligible.includes(action) &&
     (typeof body !== "string" ||
@@ -94,5 +115,5 @@ export function decision(input, eligible) {
       (action === "email" && !subject.trim()))
   )
     throw Error("Invalid message");
-  return { action, reason, body, subject, days };
+  return { ...choice, body, subject };
 }
