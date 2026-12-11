@@ -326,6 +326,39 @@ const insertCampaignLinkTool = {
   },
 };
 
+const activateCampaignLinksTool = {
+  name: "activate_campaign_links",
+  description: "After user confirmation, activate 1–10 selected Campaign short links using their current versions from get_campaign_links. Returns one outcome per link. Activates redirects only and grants no publication authorization.",
+  annotations: { readOnlyHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false, required: ["confirmed", "items"],
+    properties: {
+      confirmed: { type: "boolean", const: true },
+      items: {
+        type: "array", minItems: 1, maxItems: 10,
+        items: {
+          type: "object", additionalProperties: false, required: ["link_id", "expected_version"],
+          properties: { link_id: campaignActionId, expected_version: { type: "integer", minimum: 1 } },
+        },
+      },
+    },
+  },
+};
+const replaceCampaignLinkTool = {
+  name: "replace_campaign_link_in_publication",
+  description: "After user confirmation, replace one exact article URL in a publication draft with its associated Campaign short link. Use the exact current action updated_at and literal article URL from the draft. Preserves the original approval history and marks the new draft for fresh review. A publication authorized for dispatch or already published is locked. This tool does not activate links, schedule, or publish.",
+  annotations: { readOnlyHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false, required: ["confirmed", "action_id", "expected_updated_at", "original_url"],
+    properties: {
+      confirmed: { type: "boolean", const: true },
+      action_id: campaignActionId, placement: campaignPlacement,
+      expected_updated_at: { type: "string", format: "date-time" },
+      original_url: { type: "string", format: "uri", maxLength: 1800 },
+    },
+  },
+};
+
 async function campaignApi(route: string, bearer: string, body?: unknown) {
   const origin = new URL(CAMPAIGN_ORIGIN);
   const localPreview = origin.protocol === "http:" && origin.hostname === "127.0.0.1" && origin.port;
@@ -343,7 +376,9 @@ async function campaignApi(route: string, bearer: string, body?: unknown) {
     if (response.status === 401 || response.status === 403) throw new Error("The authenticated user has no Campaign access");
     const data = await response.json().catch(() => null);
     if ([400, 404, 409].includes(response.status) && typeof data?.error === "string") throw new Error(data.error);
-    throw new Error("Campaign is unavailable. For preparation, retry the same action and placement.");
+    throw new Error(route === "links/batch"
+      ? "Campaign is unavailable. For preparation, retry the same action and placement."
+      : "Campaign is unavailable. Read the current link version before retrying an activation.");
   }
   return response.json();
 }
@@ -369,7 +404,7 @@ async function getCampaignLinks(args: any, bearer: string) {
   return campaignApi((byActions || campaignSlug ? "action-links?" : "campaigns?") + params, bearer);
 }
 
-async function insertCampaignLink(args: any, userId: string) {
+function campaignDraftReference(args: any, userId: string) {
   confirmation(args);
   const placement = text(args.placement, "placement", 60) || "primary";
   const expected = text(args.expected_updated_at, "expected_updated_at", 80, true)!;
@@ -377,12 +412,26 @@ async function insertCampaignLink(args: any, userId: string) {
     !Number.isFinite(Date.parse(expected))) {
     throw new Error("expected_updated_at must be the current timestamp from the project action");
   }
+  return {
+    p_owner: userId, p_action: uuid(args.action_id, "action_id"), p_placement: placement,
+    p_expected_updated_at: expected,
+  };
+}
+
+async function insertCampaignLink(args: any, userId: string) {
   return db("rpc/lef_project_insert_campaign_link", {
-    method: "POST",
-    body: JSON.stringify({
-      p_owner: userId, p_action: uuid(args.action_id, "action_id"), p_placement: placement,
-      p_expected_updated_at: expected,
-    }),
+    method: "POST", body: JSON.stringify(campaignDraftReference(args, userId)),
+  });
+}
+
+async function replaceCampaignLink(args: any, userId: string) {
+  const draft = campaignDraftReference(args, userId);
+  const original = args.original_url;
+  if (typeof original !== "string" || original.length > 1800 || !/^https:\/\/\S+$/.test(original)) {
+    throw new Error("original_url must be the exact HTTPS article URL from the draft");
+  }
+  return db("rpc/lef_project_replace_campaign_link", {
+    method: "POST", body: JSON.stringify({ ...draft, p_original_url: original }),
   });
 }
 
@@ -402,6 +451,8 @@ const tools = [
   prepareCampaignLinksTool,
   getCampaignLinksTool,
   insertCampaignLinkTool,
+  activateCampaignLinksTool,
+  replaceCampaignLinkTool,
 ];
 
 async function callTool(name: string, args: any, user: any, bearer: string) {
@@ -411,6 +462,11 @@ async function callTool(name: string, args: any, user: any, bearer: string) {
     return campaignApi("links/batch", bearer, { confirmed: true, items: args.items });
   }
   if (name === "insert_campaign_link_in_draft") return insertCampaignLink(args, user.id);
+  if (name === "activate_campaign_links") {
+    confirmation(args);
+    return campaignApi("links/activate", bearer, { confirmed: true, items: args.items });
+  }
+  if (name === "replace_campaign_link_in_publication") return replaceCampaignLink(args, user.id);
   if (name === "list_project_items") return listProjectItems(args || {}, user.id);
   if (name === "get_project_context") return getProjectContext(args || {}, user.id);
   if (name === "create_project") return createItem(args || {}, user.id, "project");

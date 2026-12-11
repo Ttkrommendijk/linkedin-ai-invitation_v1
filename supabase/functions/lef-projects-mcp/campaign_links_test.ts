@@ -7,6 +7,8 @@ Deno.test("Projects exposes scoped link tools with separate draft confirmation a
   const owner = "fe0b73ab-0b94-46cc-b477-7879ab7ac29a";
   const action = "b4b874c4-a0a0-4879-8031-21c1c29d3be7";
   const exactRevision = "2026-12-08T12:12:13.123456+00:00";
+  const linkId = "fcd60b02-6a97-478c-b871-7aecc5575f72";
+  const article = "https://lef.tec.br/servicos/itsm/";
   const token = "Bearer fixture-owner-token";
   const calls: string[] = [];
   const auth = { authorization: token, "content-type": "application/json" };
@@ -35,6 +37,10 @@ Deno.test("Projects exposes scoped link tools with separate draft confirmation a
           assertEquals(JSON.parse(String(init?.body)), { confirmed: true, items: [{ action_id: action }] });
           return Response.json({ results: [{ outcome: "created" }] });
         }
+        if (url.pathname === "/api/attribution/v1/links/activate") {
+          assertEquals(JSON.parse(String(init?.body)), { confirmed: true, items: [{ link_id: linkId, expected_version: 1 }] });
+          return Response.json({ results: [{ outcome: "activated" }] });
+        }
         if (url.pathname === "/api/attribution/v1/action-links") {
           assertEquals(url.searchParams.getAll("action_id"), [action]);
           assertEquals(url.searchParams.get("start_date"), "2026-12-01");
@@ -49,6 +55,14 @@ Deno.test("Projects exposes scoped link tools with separate draft confirmation a
         });
         return Response.json({ outcome: "inserted", short_url: "https://lef.tec.br/go/ia01" });
       }
+      if (url.origin === source && url.pathname === "/rest/v1/rpc/lef_project_replace_campaign_link") {
+        assertEquals(headers.get("authorization"), "Bearer fixture-service");
+        assertEquals(JSON.parse(String(init?.body)), {
+          p_owner: owner, p_action: action, p_placement: "primary", p_expected_updated_at: exactRevision,
+          p_original_url: article,
+        });
+        return Response.json({ outcome: "replaced", short_url: "https://lef.tec.br/go/ia01", content_review_required: true });
+      }
       throw new Error("Unexpected fixture request " + url.pathname);
     };
     await import("./index.ts");
@@ -59,7 +73,8 @@ Deno.test("Projects exposes scoped link tools with separate draft confirmation a
     });
     const catalog = await (await handler(request("tools/list"))).json();
     const names = catalog.result.tools.map((tool: { name: string }) => tool.name);
-    assert(names.includes("prepare_campaign_links") && names.includes("get_campaign_links") && names.includes("insert_campaign_link_in_draft"));
+    for (const name of ["prepare_campaign_links", "get_campaign_links", "insert_campaign_link_in_draft",
+      "activate_campaign_links", "replace_campaign_link_in_publication"]) assert(names.includes(name));
     assertEquals((await handler(request("tools/list", undefined, false))).status, 401);
     const call = async (name: string, args: unknown) => {
       const reply = await (await handler!(request("tools/call", { name, arguments: args }))).json();
@@ -67,14 +82,23 @@ Deno.test("Projects exposes scoped link tools with separate draft confirmation a
     };
     assertEquals((await call("prepare_campaign_links", { items: [{ action_id: action }] })).error, true);
     assertEquals((await call("insert_campaign_link_in_draft", { action_id: action })).error, true);
+    assertEquals((await call("activate_campaign_links", { items: [{ link_id: linkId, expected_version: 1 }] })).error, true);
+    assertEquals((await call("replace_campaign_link_in_publication", { action_id: action, original_url: article })).error, true);
     assertEquals(calls, []);
     assertEquals((await call("prepare_campaign_links", { confirmed: true, items: [{ action_id: action }] })).result.results[0].outcome, "created");
     assertEquals((await call("get_campaign_links", { action_ids: [action], start_date: "2026-12-01", end_date: "2026-12-07" })).result.total_accesses, 6);
     assertEquals((await call("insert_campaign_link_in_draft", {
       confirmed: true, action_id: action, expected_updated_at: exactRevision,
     })).result.outcome, "inserted");
+    assertEquals((await call("activate_campaign_links", {
+      confirmed: true, items: [{ link_id: linkId, expected_version: 1 }],
+    })).result.results[0].outcome, "activated");
+    assertEquals((await call("replace_campaign_link_in_publication", {
+      confirmed: true, action_id: action, original_url: article, expected_updated_at: exactRevision,
+    })).result.content_review_required, true);
     assertEquals(calls, [
       "/api/attribution/v1/links/batch", "/api/attribution/v1/action-links", "/rest/v1/rpc/lef_project_insert_campaign_link",
+      "/api/attribution/v1/links/activate", "/rest/v1/rpc/lef_project_replace_campaign_link",
     ]);
   } finally {
     Deno.serve = serve;

@@ -77,7 +77,27 @@ test("owner isolation, link reservations, status and historical access survive d
     publication_id: link.publication_id, destination_url: course, utm_content: "gerado",
   });
   assert.match(generated.code, /^[0-9a-f]{8}$/);
-  const [, activated] = await api("PATCH", route, { version: link.version, active: true });
+  const activation = (items, user = owner) => api("POST", "links/activate", { confirmed: true, items }, user);
+  const selected = { link_id: link.id, expected_version: link.version };
+  await assert.rejects(api("POST", "links/activate", { items: [selected] }), { status: 400 });
+  await assert.rejects(activation([selected, { ...selected, link_id: selected.link_id.toUpperCase() }]), { status: 400 });
+  const [, forbidden] = await activation([selected], otherOwner);
+  assert.equal(forbidden.results[0].status, 404);
+  assert.equal((await api("GET", route))[1].active, false);
+  const [, activationBatch] = await activation([selected, { link_id: generated.id, expected_version: 100 }]);
+  assert.deepEqual(activationBatch.results.map((item) => item.outcome), ["activated", "conflict"]);
+  const activated = activationBatch.results[0].link;
+  assert.equal(activated.active, true);
+  assert.equal(activated.version, link.version + 1);
+  const [, activeReplay] = await activation([{ ...selected, expected_version: activated.version }]);
+  assert.equal(activeReplay.results[0].outcome, "already_active");
+  assert.equal(activeReplay.results[0].link.version, activated.version);
+  await db.exec("reset role");
+  await db.query("update lef_attribution.short_link set expires_at=now()-interval '1 minute' where id=$1", [generated.id]);
+  await db.exec("set role lef_campaign_runtime");
+  const [, expired] = await activation([{ link_id: generated.id, expected_version: generated.version }]);
+  assert.equal(expired.results[0].outcome, "expired");
+  assert.equal((await api("GET", "links/" + generated.id))[1].active, false);
 
   await db.exec("reset role; set role lef_attribution_resolver");
   const request = randomUUID();

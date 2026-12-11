@@ -35,6 +35,7 @@ test("Assistent batches replay by placement and draft insertion preserves public
     "create trigger fixture_schedule after update of details on public.project_actions for each row execute function public.fixture_schedule();"
   );
   await db.exec(await migration("20261208220344_campaign_assistent_publication_links.sql"));
+  await db.exec(await migration("20261208230052_campaign_link_activation_and_replacement.sql"));
 
   const owner = randomUUID();
   const other = randomUUID();
@@ -117,6 +118,55 @@ test("Assistent batches replay by placement and draft insertion preserves public
   });
   assert.equal((await db.query("select count(*)::int as count from public.social_publications")).rows[0].count, 1);
   assert.equal((await db.query("select count(*)::int as count from public.project_events where payload->>'operation'='campaign_link_inserted'")).rows[0].count, 1);
+
+  const article = "https://lef.tec.br/servicos/itsm/";
+  const sourceDraft = "Content status: Approved\nPublication status: Unscheduled\n\nAPPROVED CONTENT\nVeja o [artigo](" + article + ").";
+  const replacement = randomUUID(), partial = randomUUID(), repeated = randomUUID(), ready = randomUUID();
+  await db.exec("reset role");
+  for (const [action, details] of [
+    [replacement, sourceDraft], [partial, "Artigo: " + article + "related/"],
+    [repeated, article + " e " + article], [ready, sourceDraft],
+  ]) {
+    await db.query("insert into public.project_actions(id,owner_user_id,project_id,title,details,updated_at) values($1,$2,$3,'Posting',$4,$5)",
+      [action, owner, project, details, exactRevision]);
+  }
+  await db.query("insert into public.social_publications values($1,'ready')", [ready]);
+  await db.exec("set role lef_campaign_runtime");
+  const [, replacementLinks] = await batch([replacement, partial, repeated, ready].map((action_id, index) =>
+    ({ ...create, action_id, code: "exact-url-" + index, utm_content: "article_" + index })));
+  assert(replacementLinks.results.every((item) => item.outcome === "created"));
+  const [, replacementReport] = await api("GET", "action-links?action_id=" + replacement);
+  assert.equal(replacementReport.items[0].version, 1);
+
+  const replace = async (action, url = article, revision = exactRevision, actor = owner) =>
+    (await db.query("select public.lef_project_replace_campaign_link($1,$2,'primary',$3,$4) as edit", [actor, action, revision, url])).rows[0].edit;
+  await db.exec("reset role; set role authenticated");
+  await assert.rejects(replace(replacement), { code: "42501" });
+  await db.exec("reset role; set role service_role");
+  assert.equal((await replace(replacement, article, exactRevision, other)).outcome, "not_found_or_forbidden");
+  assert.equal((await replace(approved)).outcome, "publication_locked");
+  assert.equal((await replace(ready)).outcome, "publication_locked");
+  assert.equal((await replace(partial)).outcome, "url_not_exact");
+  assert.equal((await replace(repeated)).outcome, "url_not_unique");
+  assert.equal((await replace(replacement, article + "other/")).outcome, "destination_mismatch");
+  assert.equal((await replace(replacement, article, "2026-12-07T15:00:00.123Z")).outcome, "stale_draft");
+  const switched = await replace(replacement);
+  assert.equal(switched.outcome, "replaced");
+  assert.equal(switched.content_review_required, true);
+  assert.equal(switched.link_active, false);
+  assert.equal((await replace(replacement)).outcome, "already_replaced");
+  const saved = (await db.query("select details,status,due_at from public.project_actions where id=$1", [replacement])).rows[0];
+  assert.deepEqual(saved, {
+    details: sourceDraft.replace(article, "https://lef.tec.br/go/exact-url-0")
+      .replace("Content status: Approved", "Content status: Needs review").replace("APPROVED CONTENT", "CONTENT FOR REVIEW"),
+    status: "open", due_at: null,
+  });
+  const history = await db.query("select payload from public.project_events where payload->>'operation'='campaign_link_replaced'");
+  assert.equal(history.rows.length, 1);
+  assert.equal(history.rows[0].payload.prior_details, sourceDraft);
+  assert.deepEqual((await db.query("select state from public.social_publications order by state")).rows, [
+    { state: "ready" }, { state: "scheduled" },
+  ]);
 
   await db.query("delete from public.project_actions where id=$1", [draft]);
   await db.exec("reset role");

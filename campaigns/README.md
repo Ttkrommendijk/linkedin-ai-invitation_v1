@@ -91,9 +91,10 @@ Campaign slug, a permitted destination, a unique UTM content label and publicati
 existing short link by ID. Use the same action and placement when retrying. The default placement is `primary`.
 
 - `prepare_campaign_links` returns created, attached or existing links and independent per-item outcomes.
-  Activate newly created links through **Links e atribuição** when ready.
+  Activate selected links through **Links e atribuição** or `activate_campaign_links` when ready.
 - `get_campaign_links` lists marketing campaigns or summarizes recorded redirect accesses by campaign or action.
   It defaults to the last seven calendar days in São Paulo. Supply both dates for a different window within retention.
+  Each link includes its current version for activation.
 - `insert_campaign_link_in_draft` replaces a single `{{campaign_link}}` placeholder in an open action after explicit
   confirmation. For another placement, use `{{campaign_link:PLACEMENT}}`. Pass the exact action `updated_at` read from
   Projects, including fractional seconds. The action's existing details, deadline and approval workflow remain authoritative.
@@ -112,6 +113,27 @@ Roll back the Projects and Unified bundles to withdraw the tools if needed. Keep
 Phase 3 went live on 2026-12-08 with Hostinger build `01a257af-5458-7e1c-91ef-636edfecd74f`, Projects MCP v18 and
 Unified MCP v10. The authenticated Unified diagnostics reported 134 tools. A rolled-back production draft probe verified
 the Projects RPC and produced no publication approval or scheduled job.
+
+### Link activation and exact draft URL replacement
+
+- `activate_campaign_links` accepts one to ten `{link_id, expected_version}` pairs and explicit confirmation.
+  Campaign uses its existing audited update and independent transactions. Active links return `already_active`.
+  Stale or expired links require a fresh read. Activation changes redirect availability.
+- `replace_campaign_link_in_publication` accepts the exact action `updated_at`, placement, and literal existing article URL.
+  It verifies the Campaign association and current destination, replaces one whole URL in the draft, and marks the copy
+  for fresh review. Projects keeps the earlier revision and approval notes in its audit event. If the action has a
+  current dispatch record, including `ready`, it returns `publication_locked`. Existing publication and provider workflows
+  govern any reconciliation.
+- Activate and review the revised copy before separately authorizing publication. Both tool calls preserve the existing
+  schedule and leave dispatch to its existing explicitly authorized workflow.
+
+Release `20261208230052_campaign_link_activation_and_replacement.sql`, then Campaign, then Projects, then Unified.
+Verify 136 tools with the other batch flags disabled. To roll back the interface, withdraw the two tools from Unified
+before restoring Projects and Campaign. Retain activated links and audit history under the existing owner controls.
+
+Production release on 2026-12-08 used Campaign build `01a257e4-ac32-7185-a021-785ab4e32fcb`, Projects MCP v19 and Unified
+MCP v11. The connected diagnostics returned 136 tools. A rolled-back replacement fixture verified the database mutation
+and left no publication records. The hosted Campaign API returned 401 for an anonymous activation attempt.
 
 ### Outreach release checks
 

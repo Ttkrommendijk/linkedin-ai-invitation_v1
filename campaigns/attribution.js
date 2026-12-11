@@ -193,10 +193,19 @@ async function createLink(db, owner, input) {
   await audit(db, owner, "link_created", { revision: 1 }, link.id);
   return readLink(db, owner, link.id);
 }
-async function updateLink(db, owner, linkId, input) {
+async function updateLink(db, owner, linkId, input, activationOnly = false) {
   requireValue(Number.isInteger(input.version) && input.version > 0, "Informe a versão atual do link.");
-  const link = missing(await one(db, "select * from lef_attribution.short_link where owner_id=$1 and id=$2 for update", [owner, linkId]));
-  if (link.version !== input.version) throw new AttributionError(409, "O link mudou. Atualize a página e tente novamente.");
+  const link = missing(await one(db, "select *, expires_at <= now() as expired from lef_attribution.short_link where owner_id=$1 and id=$2 for update", [owner, linkId]));
+  if (link.version !== input.version) {
+    const conflict = new AttributionError(409, "O link mudou. Atualize a página e tente novamente.");
+    if (activationOnly) conflict.outcome = "conflict";
+    throw conflict;
+  }
+  if (activationOnly && link.expired) {
+    const expired = new AttributionError(409, "O link expirou. Reveja a validade antes de ativá-lo.");
+    expired.outcome = "expired";
+    throw expired;
+  }
   const active = Object.hasOwn(input, "active") ? input.active : link.active;
   requireValue(typeof active === "boolean", "Status inválido.");
   const expires = Object.hasOwn(input, "expires_at") ? expiry(input.expires_at) : link.expires_at;
@@ -219,7 +228,11 @@ async function updateLink(db, owner, linkId, input) {
       after: { active, expires_at: expires, revision },
     }, linkId);
   }
-  return readLink(db, owner, linkId);
+  const updatedLink = await readLink(db, owner, linkId);
+  if (activationOnly) {
+    return { outcome: link.active ? "already_active" : "activated", link: updatedLink };
+  }
+  return updatedLink;
 }
 
 async function page(db, sql, params, map = (row) => row) {
@@ -307,26 +320,50 @@ async function prepareActionLink(db, owner, item) {
 async function batchLinks(pool, owner, input) {
   requireValue(input.confirmed === true, "Confirme a criação ou associação dos links.");
   requireValue(Array.isArray(input.items) && input.items.length >= 1 && input.items.length <= 10, "Envie de 1 a 10 posições.");
+  return runLinkBatch(pool, owner, input.items, (raw) => {
+    const value = batchItem(raw);
+    return { reference: { action_id: value.action, placement: value.placement }, value };
+  }, (db, item) => prepareActionLink(db, owner, item));
+}
+
+async function activateLinks(pool, owner, input) {
+  requireValue(input.confirmed === true, "Confirme a ativação dos links selecionados.");
+  requireValue(Object.keys(input).length === 2 && Array.isArray(input.items) &&
+    input.items.length >= 1 && input.items.length <= 10, "Envie de 1 a 10 links.");
+  const selected = new Set();
+  const prepared = input.items.map((raw) => {
+    requireValue(raw && typeof raw === "object" && Object.keys(raw).length === 2 &&
+      Number.isSafeInteger(raw.expected_version) && raw.expected_version > 0, "Informe o link e sua versão atual.");
+    const linkId = id(raw.link_id).toLowerCase();
+    requireValue(!selected.has(linkId), "Escolha cada link uma única vez.");
+    selected.add(linkId);
+    return { reference: { link_id: linkId }, value: { linkId, version: raw.expected_version } };
+  });
+  return runLinkBatch(pool, owner, prepared, (item) => item,
+    (db, item) => updateLink(db, owner, item.linkId, { version: item.version, active: true }, true));
+}
+
+async function runLinkBatch(pool, owner, items, prepare, apply) {
   const results = [];
   const deadline = Date.now() + 12_000;
-  for (const [index, raw] of input.items.entries()) {
+  for (const [index, raw] of items.entries()) {
     if (Date.now() >= deadline) {
-      results.push({ index, outcome: "not_attempted", error: "Repita a mesma posição em uma nova solicitação." });
+      results.push({ index, outcome: "not_attempted", error: "Envie novamente o mesmo item." });
       continue;
     }
     let item;
     try {
-      item = batchItem(raw);
-      const result = await transaction(pool, owner, (db) => prepareActionLink(db, owner, item));
-      results.push({ index, action_id: item.action, placement: item.placement, ...result });
+      item = prepare(raw);
+      const result = await transaction(pool, owner, (db) => apply(db, item.value));
+      results.push({ index, ...item.reference, ...result });
     } catch (error) {
       if (!(error instanceof AttributionError)) {
         console.warn("Campaign batch item failed", error.code || error.name);
       }
       results.push({
-        index, action_id: item?.action, placement: item?.placement, outcome: "error",
+        index, ...item?.reference, outcome: error instanceof AttributionError && error.outcome ? error.outcome : "error",
         status: error instanceof AttributionError ? error.status : 503,
-        error: error instanceof AttributionError ? error.message : "Operação incerta. Repita a mesma posição para reconciliar.",
+        error: error instanceof AttributionError ? error.message : "Operação incerta. Consulte o estado atual antes de repetir.",
       });
     }
   }
@@ -360,7 +397,7 @@ async function actionLinkReport(db, owner, url, cursor) {
     calendarDay(start) >= calendarDay(today) - 89 * dayMs, "Escolha um período dentro dos últimos 90 dias.");
   const result = await one(db,
     "with scoped as (" +
-      "select l.id,l.code,l.active,l.expires_at,c.name as campaign_name,c.slug as campaign_slug,p.label as publication_label,p.profile_label,p.format,al.action_id,al.placement," +
+      "select l.id,l.code,l.active,l.version,l.expires_at,c.name as campaign_name,c.slug as campaign_slug,p.label as publication_label,p.profile_label,p.format,al.action_id,al.placement," +
       " (select count(*)::int from lef_attribution.access_event e where e.owner_id=l.owner_id and e.link_id=l.id " +
       " and e.occurred_at >= greatest(now()-interval '90 days',$4::date::timestamp at time zone 'America/Sao_Paulo')" +
       " and e.occurred_at < (($5::date + 1)::timestamp at time zone 'America/Sao_Paulo')) as accesses " +
@@ -384,8 +421,9 @@ export function manageAttribution(pool, owner, method, url, input) {
   requireValue(input && typeof input === "object" && !Array.isArray(input), "Dados inválidos.");
   const [resource, record, action, extra] = url.pathname.slice(attributionPath.length).split("/");
   const after = url.searchParams.has("after") ? id(url.searchParams.get("after")) : null;
-  if (resource === "links" && record === "batch" && !action && !extra && method === "POST") {
-    return batchLinks(pool, owner, input);
+  if (resource === "links" && !action && !extra && method === "POST") {
+    if (record === "batch") return batchLinks(pool, owner, input);
+    if (record === "activate") return activateLinks(pool, owner, input);
   }
   return transaction(pool, owner, async (db) => {
     if (resource === "action-links" && !record && !action && method === "GET") {
