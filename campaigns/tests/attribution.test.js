@@ -48,6 +48,7 @@ test("owner isolation, link reservations, status and historical access survive d
   t.after(() => db.close());
   await db.exec("create role anon; create role authenticated; create role lef_campaign_runtime;");
   await db.exec(await readFile(new URL("../../supabase/migrations/20261208212230_campaign_marketing_attribution.sql", import.meta.url), "utf8"));
+  await db.exec(await readFile(new URL("../../supabase/migrations/20261209110000_attribution_link_name.sql", import.meta.url), "utf8"));
   const owner = randomUUID();
   const otherOwner = randomUUID();
   const pool = { connect: async () => ({
@@ -62,9 +63,10 @@ test("owner isolation, link reservations, status and historical access survive d
   const [status, link] = await api("POST", "links", {
     campaign: { name: "Academy Pilot", slug: "academy_governanca_ia" },
     publication: { label: "Lançamento", channel: "linkedin", profile_type: "personal", profile_label: "Tiago", method: "manual", format: "Texto + imagem" },
-    code: "IA01", destination_url: course, utm_content: "tiago_lancamento_curso",
+    display_name: "Academy launch", code: "IA01", destination_url: course, utm_content: "tiago_lancamento_curso",
   });
   assert.equal(status, 201);
+  assert.equal(link.display_name, "Academy launch");
   assert.equal(link.code, "ia01");
   assert.equal(link.active, false);
   const route = "links/" + link.id;
@@ -77,6 +79,20 @@ test("owner isolation, link reservations, status and historical access survive d
     publication_id: link.publication_id, destination_url: course, utm_content: "gerado",
   });
   assert.match(generated.code, /^[0-9a-f]{8}$/);
+  const [, whatsapp] = await api("POST", "links", {
+    campaign_id: link.campaign_id,
+    publication: { label: "Teclide", channel: "whatsapp", profile_type: "corporate", profile_label: "LEF", method: "manual", format: "Mensagem" },
+    destination_url: course, utm_content: "teclide_governanca_ia",
+  });
+  assert.deepEqual([whatsapp.channel, whatsapp.utm_source, whatsapp.utm_medium], ["whatsapp", "whatsapp", "messaging"]);
+  const [, override] = await api("POST", "links", {
+    publication_id: link.publication_id, destination_url: course, utm_source: "whatsapp", utm_content: "envio_whatsapp",
+  });
+  assert.equal(override.utm_medium, "messaging");
+  assert.equal(new URL(destinationWithAttribution(override)).searchParams.get("utm_source"), "whatsapp");
+  await assert.rejects(api("POST", "links", {
+    publication_id: link.publication_id, destination_url: course, utm_source: "whatsapp", utm_medium: "cpc", utm_content: "meio_invalido",
+  }), { status: 400 });
   const [, activated] = await api("PATCH", route, { version: link.version, active: true });
 
   await db.exec("reset role; set role lef_attribution_resolver");
@@ -90,6 +106,8 @@ test("owner isolation, link reservations, status and historical access survive d
   await assert.rejects(db.query("select profile_label from lef_attribution.publication"), { code: "42501" });
   await db.exec("reset role; set role lef_campaign_runtime");
   const [, edited] = await api("PATCH", route, { version: activated.version, destination_url: course + "?lang=pt" });
+  assert.equal((await api("GET", "links?sort=most"))[1].items[0].id, link.id);
+  assert.equal((await api("GET", "links?source=whatsapp&destination=academy"))[1].items.length, 2);
   assert.equal(edited.revision, 2);
   assert.equal(edited.accesses, 1);
   await assert.rejects(api("PATCH", route, { version: activated.version, active: false }), { status: 409 });

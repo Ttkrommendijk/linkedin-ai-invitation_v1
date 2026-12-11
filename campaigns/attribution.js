@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import pg from "pg";
 import { one, rows } from "./db.js";
+import { attributionMedia as media } from "./public/attribution-options.js";
 
 export const attributionPath = "/api/attribution/v1/";
 export const resolvePath = "/internal/attribution/v1/resolve";
@@ -8,18 +9,9 @@ export const resolvePath = "/internal/attribution/v1/resolve";
 const codes = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 const slug = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const media = {
-  linkedin: ["organic_social", "paid_social"],
-  instagram: ["organic_social", "paid_social"],
-  youtube: ["organic_video", "paid_video"],
-  lef_newsletter: ["email"],
-  google: ["cpc"],
-  website: ["referral"],
-  lef_academy: ["referral"],
-};
 const websiteSections = new Set([
   "", "blog", "servicos", "sobre", "esm", "como-trabalhamos", "contato",
-  "diagnostico-de-maturidade",
+  "diagnostico-de-maturidade", "governanca-de-ia", "servicos-tecnicos",
 ]);
 
 export class AttributionError extends Error {
@@ -174,19 +166,21 @@ async function createLink(db, owner, input) {
   }
   const destination = publicDestination(input.destination_url);
   const source = input.utm_source ?? publication.channel;
-  const medium = input.utm_medium ?? media[publication.channel][0];
-  requireValue(typeof source === "string" && Object.hasOwn(media, source) && media[source].includes(medium), "UTM source ou medium inválido.");
+  requireValue(typeof source === "string" && Object.hasOwn(media, source), "UTM source ou medium inválido.");
+  const medium = input.utm_medium ?? media[source][0];
+  requireValue(media[source].includes(medium), "UTM source ou medium inválido.");
   const content = utm(input.utm_content, "UTM content");
   const term = input.utm_term ? utm(input.utm_term, "UTM term") : null;
   const expires = expiry(input.expires_at);
   const custom = field(input.code, 32, "Código", true).toLowerCase();
   requireValue(!custom || codes.test(custom), "Use de 3 a 32 letras, números ou hífens, sem hífen nas pontas.");
-  const insert = "insert into lef_attribution.short_link(owner_id,campaign_id,publication_id,code,utm_source,utm_medium,utm_content,utm_term,expires_at) " +
-    "values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (code) do nothing returning id";
+  const name = input.display_name == null ? null : field(input.display_name, 160, "Nome do link");
+  const insert = "insert into lef_attribution.short_link(owner_id,campaign_id,publication_id,code,utm_source,utm_medium,utm_content,utm_term,expires_at,display_name) " +
+    "values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (code) do nothing returning id";
   let link;
   for (let attempt = 0; !link && attempt < (custom ? 1 : 5); attempt++) {
     const code = custom || randomBytes(4).toString("hex");
-    link = await one(db, insert, [owner, campaignId, publication.id, code, source, medium, content, term, expires]);
+    link = await one(db, insert, [owner, campaignId, publication.id, code, source, medium, content, term, expires, name]);
   }
   if (!link) throw new AttributionError(409, "Esse código já está reservado.");
   await db.query("insert into lef_attribution.link_revision(owner_id,link_id,revision,destination) values($1,$2,1,$3)", [owner, link.id, destination]);
@@ -197,6 +191,7 @@ async function updateLink(db, owner, linkId, input) {
   requireValue(Number.isInteger(input.version) && input.version > 0, "Informe a versão atual do link.");
   const link = missing(await one(db, "select * from lef_attribution.short_link where owner_id=$1 and id=$2 for update", [owner, linkId]));
   if (link.version !== input.version) throw new AttributionError(409, "O link mudou. Atualize a página e tente novamente.");
+  const name = Object.hasOwn(input, "display_name") ? field(input.display_name, 160, "Nome do link") : link.display_name;
   const active = Object.hasOwn(input, "active") ? input.active : link.active;
   requireValue(typeof active === "boolean", "Status inválido.");
   const expires = Object.hasOwn(input, "expires_at") ? expiry(input.expires_at) : link.expires_at;
@@ -212,11 +207,11 @@ async function updateLink(db, owner, linkId, input) {
   const expiryChanged = expires === null || link.expires_at === null
     ? expires !== link.expires_at
     : Date.parse(expires) !== Date.parse(link.expires_at);
-  if (active !== link.active || expiryChanged || revision !== link.revision) {
-    await db.query("update lef_attribution.short_link set active=$3,expires_at=$4,revision=$5,version=version+1 where owner_id=$1 and id=$2", [owner, linkId, active, expires, revision]);
+  if (name !== link.display_name || active !== link.active || expiryChanged || revision !== link.revision) {
+    await db.query("update lef_attribution.short_link set active=$3,expires_at=$4,revision=$5,display_name=$6,version=version+1 where owner_id=$1 and id=$2", [owner, linkId, active, expires, revision, name]);
     await audit(db, owner, "link_updated", {
-      before: { active: link.active, expires_at: link.expires_at, revision: link.revision },
-      after: { active, expires_at: expires, revision },
+      before: { display_name: link.display_name, active: link.active, expires_at: link.expires_at, revision: link.revision },
+      after: { display_name: name, active, expires_at: expires, revision },
     }, linkId);
   }
   return readLink(db, owner, linkId);
@@ -251,7 +246,18 @@ export function manageAttribution(pool, owner, method, url, input) {
       if (!record && !action && method === "POST") return [201, await createLink(db, owner, input)];
       if (!record && !action && method === "GET") {
         const campaign = url.searchParams.has("campaign") ? id(url.searchParams.get("campaign")) : null;
-        return [200, await page(db, detailsSql + "where l.owner_id=$1 and ($2::uuid is null or l.id>$2) and ($3::uuid is null or l.campaign_id=$3) order by l.id", [owner, after, campaign], withUrl)];
+        const source = url.searchParams.get("source") || null;
+        const destination = url.searchParams.get("destination")?.trim() || null;
+        const orders = { id: "id", newest: "created_at desc, id", oldest: "created_at, id",
+          most: "accesses desc, created_at desc, id", least: "accesses, created_at desc, id" };
+        const sort = url.searchParams.get("sort") || "id";
+        requireValue(Object.hasOwn(orders, sort), "Ordenação inválida.");
+        const sql = "with filtered as (" + detailsSql +
+          "where l.owner_id=$1 and ($3::uuid is null or l.campaign_id=$3) " +
+          "and ($4::text is null or l.utm_source=$4) and ($5::text is null or strpos(lower(r.destination),lower($5))>0)), " +
+          "ranked as (select filtered.*,row_number() over(order by " + orders[sort] + ") as position from filtered) " +
+          "select * from ranked where $2::uuid is null or position>(select position from ranked where id=$2) order by position";
+        return [200, await page(db, sql, [owner, after, campaign, source, destination], ({ position, ...link }) => withUrl(link))];
       }
       if (record && !action && method === "PATCH") return [200, await updateLink(db, owner, id(record), input)];
       if (record && method === "GET") {

@@ -18,6 +18,7 @@ const assets = new Map([
   ["/atribuicao", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/attribution.js", ["attribution.js", "text/javascript; charset=utf-8"]],
+  ["/attribution-options.js", ["attribution-options.js", "text/javascript; charset=utf-8"]],
   ["/style.css", ["style.css", "text/css"]],
   ["/camp.webmanifest", ["camp.webmanifest", "application/manifest+json"]],
   ...[32, 180, 192, 512].map(size => {
