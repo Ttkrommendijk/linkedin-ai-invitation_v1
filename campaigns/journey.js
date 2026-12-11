@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { one, rows, owner, locked } from "./db.js";
 import { linkedInProfile, phone, limits, workTime, gmailAddressSQL, liveDeliveryEnabled } from "./policy.js";
 import { reservationPlanner } from "./slots.js";
 import { profileKey } from "./profile-refresh.js";
-import { decide, decideWithPrompts, chooseCandidate, repeatsPitch } from "./agent.js";
+import { planChannelReview, decide, decideWithPrompts, chooseCandidate, repeatsPitch } from "./agent.js";
 
 const staleBridgeSQL = `not exists(select from lef_journey.bridge_sync where owner_id=$1 and synced>now()-interval '1 minute')`;
 const hasWhatsAppHistorySQL = person => `exists(select from lef_journey.touch w where w.person=${person} and w.channel='whatsapp' and w.claimed is not null)`;
@@ -10,17 +11,24 @@ const alreadyLinkedInSQL = `p.first_message_sent_at is not null or coalesce(p.me
   or coalesce(p.status,'') in ('first message sent','message responded')
   or exists(select 1 from lef_journey.touch dm where dm.person=p.id and dm.channel='linkedin_dm'
     and (dm.state='sent' or (dm.linkedin_ineligible and dm.linkedin_checked_at>now()-interval '1 day')))`;
-const contextSQL = `select m.*,j.owner_id,j.campaign_id,j.active,j.brief,j.max_attempts,j.email_max,j.whatsapp_max,j.min_days,j.planner_prompts,j.planner_revision,j.linkedin_dm_enabled,
+const contextSQL = `select m.*,j.channel_reviews,j.owner_id,j.campaign_id,j.active,j.brief,j.max_attempts,j.email_max,j.whatsapp_max,j.min_days,j.planner_prompts,j.planner_revision,j.linkedin_dm_enabled,
  (j.authorized_at is not null and ${staleBridgeSQL}) bridge_offline, ${hasWhatsAppHistorySQL("m.person")} whatsapp_history,
  j.authorized_at,p.linkedin_url,p.full_name,p.email,(${gmailAddressSQL}) as gmail,lef_journey.whatsapp_phone(p.phone) as phone,p.headline,p.company,p.language,p.comments,p.accepted,p.message,p.first_message,
  exists(select 1 from lef_journey.exclusion x where x.owner_id=j.owner_id and x.person=m.person) and not lef_journey.email_available(j.id,m.person,p.email) excluded,
  not lef_journey.email_available(j.id,m.person,p.email) suppressed,
  exists(select 1 from public.crm_email_suppressions s where s.owner_user_id=j.owner_id and s.email=lower(trim(p.email)) and s.reason='unsubscribe') or exists(select from lef_journey.exclusion x where x.owner_id=j.owner_id and x.person=m.person) unsubscribed,
  (${alreadyLinkedInSQL}) as already_linkedin_messaged,
+ exists(select from public.note n where n.creator=j.owner_id and n.main_person_id=p.id and not n.archived
+   and n.date>sent.last_email and lower(n.notes_type::text) in ('email','whatsapp','linkedin','phone','telefone','meeting','note')
+   and not exists(select from lef_journey.touch own_touch join public.crm_email_messages own_mail on own_mail.id=own_touch.email_id
+     where own_touch.journey=j.id and own_touch.person=p.id and own_mail.note_id=n.note_id))
+ or exists(select from lef_journey.reply_action r where r.owner_id=j.owner_id and r.person=p.id and r.received>sent.last_email)
+ or exists(select from lef_journey.touch other where other.person=p.id and other.state='sent' and other.sent>sent.last_email)
+ as interaction_after_email,
  m.due<=now() as ready,sent.attempts,sent.channel_attempts,sent.emails,sent.whatsapps
  from lef_journey.member m join lef_journey.campaign j on m.journey=j.id
  join public.linkedin_invitations p on p.id=m.person and p.uuid=j.owner_id and p.archived=false
- cross join lateral (select count(*)::int attempts,count(*) filter(where channel in ('email','whatsapp'))::int channel_attempts,count(*) filter(where channel='email')::int emails,
+ cross join lateral (select max(sent) filter(where channel='email') last_email,count(*)::int attempts,count(*) filter(where channel in ('email','whatsapp'))::int channel_attempts,count(*) filter(where channel='email')::int emails,
  count(*) filter(where channel='whatsapp')::int whatsapps from lef_journey.touch
  where journey=m.journey and person=m.person and state='sent') sent
  where j.owner_id=$1 and m.withdrawn_at is null`;
@@ -128,7 +136,7 @@ async function releaseOfflineDrafts(db) {
   await db.query(`update lef_journey.touch t set state='cancelled',
     reason='Aguardando sincronização do WhatsApp antes de preparar outro envio.'
     from lef_journey.campaign j where j.id=t.journey and j.owner_id=$1
-    and j.active and j.authorized_at is not null and t.state='queued' and t.claimed is null
+    and j.active and j.authorized_at is not null and t.state='queued' and t.claimed is null and not t.channel_review
     and ${staleBridgeSQL} and (t.channel='whatsapp' or ${hasWhatsAppHistorySQL("t.person")})`, [owner()]);
 }
 export async function shortlists(db, skipBusy = false) {
@@ -169,7 +177,7 @@ export async function shortlists(db, skipBusy = false) {
         and not exists(select from lef_journey.exclusion where owner_id=j.owner_id and person=m.person)
         and not exists(select from public.crm_email_suppressions where owner_user_id=j.owner_id and email=lower(trim(p.email)) and reason='unsubscribe') then 'linkedin_dm' end
     ],null) as channels) available
-    where j.owner_id=$1 and j.active and m.withdrawn_at is null and m.state='active' and m.due<=now()
+    where j.owner_id=$1 and j.active and not j.channel_reviews and m.withdrawn_at is null and m.state='active' and m.due<=now()
     and cardinality(available.channels)>0
     and not exists(select from lef_journey.touch where person=m.person and state in ${openStates})
     and not (j.authorized_at is not null and ${staleBridgeSQL} and ${hasWhatsAppHistorySQL("m.person")})
@@ -182,24 +190,43 @@ export async function shortlists(db, skipBusy = false) {
     [owner(),skipBusy,policy.zone,policy.email>0,policy.whatsapp>0,policy.linkedin_dm>0]);
 }
 async function profileSnapshot(db,c) {
-    return one(db, `select coalesce(s.latest_extract,s.profile) as profile,s.scraped_at from public.linkedin_invitations p
+    return one(db, `select coalesce(s.latest_extract,s.profile) as profile,s.scraped_at,d.recipient_urn from public.linkedin_invitations p
       join public.linkedin_profile_snapshots s on s.owner_id=p.uuid and s.profile_key=
         substring(lower(p.linkedin_url) from '^https://(?:(?:www|br)[.])?linkedin[.]com/in/([a-z0-9_%_-]+)/?(?:[?#].*)?$')
+      left join lef_journey.linkedin_delivery_identity d on d.owner_id=s.owner_id and d.profile_key=s.profile_key
+        and d.verified_at>=now()-interval '2 months'
       where p.uuid=$1 and p.id=$2 and s.scraped_at >= now()-interval '2 months'`, [owner(), c.person]);
+}
+async function requestProfileRefresh(db,c,snapshot,channels) {
+  const key = profileKey(c.linkedin_url);
+  if (snapshot?.recipient_urn || !key || !eligible(c).some(channel => channels.includes(channel))) return false;
+  const request = await one(db, `update lef_journey.member set profile_request=gen_random_uuid(),
+    profile_key=$3,profile_claimed=false,profile_requested_at=now(),due=now()+interval '2 minutes'
+    where journey=$1 and person=$2 and exists(select from lef_journey.installation where owner_id=$4
+    and profile_worker_seen > now()-interval '1 minute') and (profile_requested_at is null or profile_key is distinct from $3
+    or profile_requested_at < now()-interval '1 day') returning profile_request`,[c.journey,c.person,key,owner()]);
+  return Boolean(request);
 }
 async function readDecisionInputs(db,c,snapshot,skipTouch = null) {
     const emailEngagement = c.emails > 0 ? await one(db,`
       with messages as (
-        select t.person, greatest(count(*) filter(where v.event_type='email.opened'),
+        select t.person,t.subject,t.sent,
+          count(*) filter(where v.event->>'type'='email.clicked') as clicks,
+          coalesce(array_agg(distinct v.event#>>'{detail,link}') filter(where v.event->>'type'='email.clicked' and v.event#>>'{detail,link}' is not null),array[]::text[]) as clicked_links,
+          greatest(count(*) filter(where v.event->>'type'='email.opened'),
             case when e.opened_at is null then 0 else 1 end) as opens,
-          (e.clicked_at is not null or count(*) filter(where v.event_type='email.clicked') > 0) as clicked
+          (e.clicked_at is not null or count(*) filter(where v.event->>'type'='email.clicked') > 0) as clicked
         from lef_journey.touch t
         join public.crm_email_messages e on e.id=t.email_id and e.owner_user_id=$3
-        left join public.crm_email_events v on v.message_id=e.id and v.event_type in ('email.opened','email.clicked')
+        left join lef_journey.email_history h on h.id=e.id
+        left join lateral jsonb_array_elements(h.events) as v(event) on true
         where t.journey=$1 and t.state='sent' and t.channel='email'
         group by t.id,t.person,e.opened_at,e.clicked_at
       )
-      select count(*) filter(where person=$2)::int as tracked_emails,
+      select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'sent',sent,'opens',opens,
+          'clicks',greatest(clicks,clicked::int),'clickedLinks',clicked_links) order by sent)
+          filter(where person=$2),'[]'::jsonb) as messages,
+        count(*) filter(where person=$2)::int as tracked_emails,
         avg(opens) filter(where person=$2)::float8 as person_opens_per_email,
         avg(opens) filter(where person<>$2)::float8 as other_recipients_opens_per_email,
         coalesce(avg(opens) filter(where person=$2) > avg(opens) filter(where person<>$2),false) as above_average_opens,
@@ -226,10 +253,10 @@ async function readDecisionInputs(db,c,snapshot,skipTouch = null) {
     );
     const policy = await sendingPolicy(db);
     const reserve = await reservationPlanner(db,policy,true,skipTouch);
-    const earliestContact = c.planner_prompts ? Math.max(Date.now(), +c.due,
+    const earliestContact = c.planner_prompts && !c.channel_reviews ? Math.max(Date.now(), +c.due,
       ...history.map(message => +message.sent + c.min_days * 86400000)) : Date.now();
     const nextSlots = Object.fromEntries(["email","whatsapp","linkedin_dm"].filter(channel => policy[channel]>0)
-      .map(channel => [channel,reserve(channel,c.person,new Date(earliestContact),false)]));
+      .map(channel => [channel,reserve(channel,c.person,new Date(earliestContact),false,c.channel_reviews ? c.journey : null)]));
     return {c,notes,snapshot,history,inbound,policy,nextSlots,reserve,earliestContact,emailEngagement};
 }
 function availableChannels(item) {
@@ -237,21 +264,20 @@ function availableChannels(item) {
   return eligible(c).filter(channel => item.policy[channel] > 0 &&
       !(c.bridge_offline && (channel === "whatsapp" || c.whatsapp_history)));
 }
-async function decideItem(item,allowed = availableChannels(item)) {
+function decisionContext(item, allowed) {
   const c = item.c;
   const recent = item.snapshot?.profile;
   const linkedIn = recent && {...recent, recent_activity:(recent.recent_activity || []).filter(post =>
     Date.parse(post.date) >= Date.now()-90*86400000 && Date.parse(post.date) <= Date.now())};
-  if (!allowed.length && eligible(c).length) return;
-  if (!allowed.length) return {action:"review", reason:"No available channel or attempt limit reached", days:0};
-  const input = {
+
+  return {
     brief: c.brief,
     channelAvailability: Object.fromEntries(allowed.map(channel => [channel,item.nextSlots[channel]])),
     emailEngagement: item.emailEngagement,
     instruction: "Use email for a cold introduction. Apply the campaign strategy to CRM history and measured email engagement when considering WhatsApp. A recorded click or above-average opens may indicate interest; automated tracking can create these signals. Never claim interest or mention tracking to the recipient. An unanswered email or earlier available slot alone never justifies switching channels. Respect agreed dates and contact restrictions.",
     today: new Date().toLocaleDateString("sv-SE",{timeZone:item.policy.zone}),
     profile: {
-      ...(linkedIn ? {savedLinkedInProfile:{...item.snapshot,profile:linkedIn}} : {}),
+      ...(linkedIn ? {savedLinkedInProfile:{scraped_at:item.snapshot.scraped_at,profile:linkedIn}} : {}),
       name: linkedIn?.name || c.full_name,
       company: linkedIn?.company || (linkedIn?.headline ? undefined : c.company),
       role: linkedIn?.headline || c.headline,
@@ -269,13 +295,47 @@ async function decideItem(item,allowed = availableChannels(item)) {
     previousMessages: item.history,
     inbound: item.inbound,
   };
+}
+async function decideItem(item,allowed = availableChannels(item)) {
+  const c = item.c;
+  if (!allowed.length && eligible(c).length) return;
+  if (!allowed.length) return {action:"review", reason:"No available channel or attempt limit reached", days:0};
+  const input = decisionContext(item, allowed);
+  if (c.emails > 0 && availableChannels(item).includes("email")) {
+    if (!allowed.includes("email")) return;
+    if (c.interaction_after_email) return {action:"review",reason:"Houve outro contato após o último e-mail.",days:0};
+    return decide(input, ["email"], {action:"email",reason:"Acompanhamento no intervalo configurado da campanha.",days:0}, c.planner_prompts?.email);
+  }
   return c.planner_prompts ? decideWithPrompts(input,allowed,c.planner_prompts) : decide(input,allowed);
 }
-export async function readPreviewInputs(db,journey,person) {
+export async function readPreviewInputs(db,journey,person,{refreshProfile=false}={}) {
   const c = await context(db,journey,person);
   if (!c) throw Error("Campaign member unavailable");
-  const queued = await one(db,"select id from lef_journey.touch where journey=$1 and person=$2 and state='queued'",[journey,person]);
-  return readDecisionInputs(db,{...c,active:true},await profileSnapshot(db,c),queued?.id);
+  const bookings = await rows(db,`select id,channel,state,due,channel_review,after_touch,journey=$1 as own_campaign from lef_journey.touch
+    where person=$2 and state in ${openStates} order by due,id`,[journey,person]);
+  const own = bookings.find(t => t.own_campaign && t.state === "queued");
+  const snapshot = await profileSnapshot(db,c);
+  if (refreshProfile && await requestProfileRefresh(db,c,snapshot,eligible(c))) return;
+  return {...await readDecisionInputs(db,{...c,active:true},snapshot,own?.id),bookings};
+}
+export async function previewChannelReview(item) {
+  const {c,bookings} = item;
+  const hold = c.unsubscribed || c.excluded || c.state !== "active" ||
+    bookings.some(t => !t.own_campaign || t.state !== "queued");
+  if (hold) {
+    const reason = c.unsubscribed || c.excluded ? "Contato bloqueado para prospecção."
+      : c.state !== "active" ? c.reason || "Contato fora da sequência ativa."
+      : "Há um envio em andamento ou pendente em outra campanha.";
+    const channels = Object.fromEntries(["email","whatsapp","linkedin_dm"].map(key =>
+      [key,{action:"skip",reason,timing:null}]));
+    return {status:"review",reason,channels,nextReview:null};
+  }
+  const available = availableChannels(item);
+  const context = decisionContext(item, available);
+  delete context.instruction;
+  return planChannelReview({...context,bookings,timezone:item.policy.zone,
+    reviewTime:new Date().toISOString()}, c.planner_prompts?.strategy || c.brief,
+    available, bookings.map(t => t.channel));
 }
 export async function previewFromInputs(item) {
   const result = await decideItem(item);
@@ -289,7 +349,90 @@ export async function previewFromInputs(item) {
 export async function previewDecision(db,journey,person) {
   return previewFromInputs(await readPreviewInputs(db,journey,person));
 }
+export async function planChannelQueue() {
+  const item = await locked(async db => {
+    const candidate = await one(db,`select m.journey,m.person from lef_journey.member m
+      join lef_journey.campaign j on j.id=m.journey
+      join public.linkedin_invitations p on p.id=m.person and p.uuid=j.owner_id and not p.archived
+      where j.owner_id=$1 and j.active and j.channel_reviews and m.state='active' and m.withdrawn_at is null
+      and m.review_after is null and m.due<=now()
+      and not exists(select from lef_journey.exclusion x where x.owner_id=j.owner_id and x.person=m.person)
+      and not exists(select from public.crm_email_suppressions s where s.owner_user_id=j.owner_id
+        and s.email=lower(trim(p.email)) and s.reason='unsubscribe')
+      and not exists(select from lef_journey.touch t where t.person=m.person and t.state in ${openStates}
+        and (t.journey<>m.journey or t.state<>'queued' or not t.channel_review))
+      order by m.due,m.person limit 1`,[owner()]);
+    if (!candidate) return;
+    const snapshot = await readPreviewInputs(db,candidate.journey,candidate.person,{refreshProfile:true});
+    if (!snapshot) return;
+    const lease = await one(db,`update lef_journey.member set due=now()+interval '10 minutes'
+      where journey=$1 and person=$2 returning due::text stamp`,[candidate.journey,candidate.person]);
+    return {...snapshot,...lease};
+  });
+  if (!item) return;
+  const {c,bookings} = item;
+  const plan = await previewChannelReview(item);
+  const scheduled = Object.entries(plan.channels).filter(([,entry]) => entry.action === "schedule");
+  const combined = [...bookings,...scheduled.map(([channel]) => ({channel}))].filter(t => t.channel !== "linkedin_dm");
+  if (c.max_attempts != null && combined.length+c.channel_attempts>c.max_attempts) throw Error("Plan exceeds remaining campaign attempts");
+  const drafts = new Map();
+  for (const [channel,entry] of scheduled) {
+    const input = decisionContext(item,availableChannels(item));
+    const selected = {action:channel,reason:entry.reason,days:0};
+    const draft = await decide({...input,plannedAction:entry},[channel],selected,c.planner_prompts?.[channel]);
+    if (draft.action !== channel || !draft.body) throw Error("Writer did not produce the scheduled message");
+    drafts.set(channel,draft);
+  }
+  await locked(async db => {
+    const fresh = await context(db,c.journey,c.person);
+    if (!fresh?.active || !fresh.channel_reviews || fresh.state!=="active" ||
+        fresh.planner_revision!==c.planner_revision || fresh.attempts!==c.attempts ||
+        +fresh.due!==Date.parse(item.stamp) || fresh.review_after) return;
+    const current = await readPreviewInputs(db,c.journey,c.person);
+    if (JSON.stringify(current.bookings)!==JSON.stringify(bookings) ||
+        fresh.email!==c.email || fresh.phone!==c.phone || fresh.linkedin_url!==c.linkedin_url ||
+        JSON.stringify(current.notes)!==JSON.stringify(item.notes) || JSON.stringify(current.inbound)!==JSON.stringify(item.inbound) ||
+        scheduled.some(([key]) => !availableChannels(current).includes(key)) ||
+        (plan.status==="active" && (fresh.unsubscribed || fresh.excluded))) return;
+    if (plan.status!=="active") await db.query(`update lef_journey.touch set state='cancelled'
+      where journey=$1 and person=$2 and state='queued'`,[c.journey,c.person]);
+    const slots = await reservationPlanner(db,current.policy,true);
+    const anchors = new Map(bookings.map(t => [t.channel,t]));
+    const pending = new Map(scheduled);
+    const now = new Date();
+    const timing = rule => {
+      const parent = anchors.get(rule.after);
+      return {parent, earliest:new Date(+(parent?.due || now)+rule.minutes*60000)};
+    };
+    while (pending.size) {
+      const next = [...pending].find(([,entry]) => entry.timing.after==="now" || anchors.has(entry.timing.after));
+      if (!next) throw Error("Plan contains an unresolved dependency");
+      const [channel,entry] = next;
+      const {parent,earliest} = timing(entry.timing);
+      const due = slots(channel,c.person,earliest,true,c.journey);
+      if (!due) throw Error("Planned channel no longer has a slot");
+      const draft = drafts.get(channel);
+      const dest = channel==="email" ? fresh.email.trim().toLowerCase()
+        : channel==="whatsapp" ? phone(fresh.phone) : linkedInProfile(fresh.linkedin_url);
+      const id = randomUUID();
+      await db.query(`insert into lef_journey.touch(id,journey,person,channel,destination,subject,body,reason,due,
+        earliest_send,planner_revision,channel_review,after_touch,delay_minutes)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,$12,$13)`,
+        [id,c.journey,c.person,channel,dest,draft.subject || "",draft.body,entry.reason,due,
+          earliest,c.planner_revision,parent?.id ?? null,entry.timing.minutes]);
+      anchors.set(channel,{id,due});
+      pending.delete(channel);
+    }
+    const review = plan.nextReview ? timing(plan.nextReview) : null;
+    await db.query(`update lef_journey.member set state=$3,reason=$4,planner_decision=$5,due=$6,
+      review_after=$7,review_delay=$8 where journey=$1 and person=$2`,
+      [c.journey,c.person,plan.status,plan.reason,plan,review?.earliest || now,
+        review?.parent?.id ?? null,plan.nextReview?.minutes ?? 0]);
+  });
+}
+
 export async function plan() {
+  await planChannelQueue();
   const candidates = await locked(async db => {
     if (liveDeliveryEnabled()) await releaseOfflineDrafts(db);
     return shortlists(db,true);
@@ -313,15 +456,7 @@ export async function plan() {
       [c.journey, c.person],
     );
     const snapshot = await profileSnapshot(db,c);
-    const key = profileKey(c.linkedin_url);
-    if (!snapshot && key && eligible(c).some(channel => channels.includes(channel))) {
-      const request = await one(db, `update lef_journey.member set profile_request=gen_random_uuid(),
-        profile_key=$3,profile_claimed=false,profile_requested_at=now(),due=now()+interval '2 minutes'
-        where journey=$1 and person=$2 and exists(select from lef_journey.installation where owner_id=$4
-        and profile_worker_seen > now()-interval '1 minute') and (profile_requested_at is null or profile_key is distinct from $3
-        or profile_requested_at < now()-interval '1 day') returning profile_request`,[c.journey,c.person,key,owner()]);
-      if (request) return;
-    }
+    if (await requestProfileRefresh(db,c,snapshot,channels)) return;
     return {...await readDecisionInputs(db,c,snapshot),...lease,channels};
   });
   if (!item) return;
@@ -341,7 +476,7 @@ export async function plan() {
     )
       return;
     if (allowed.includes(d.action)) {
-      if (!eligible(fresh).includes(d.action)) return;
+      if (!eligible(fresh).includes(d.action) || (d.action === "email" && fresh.interaction_after_email)) return;
       if (fresh.bridge_offline && (d.action === "whatsapp" || fresh.whatsapp_history)) return;
       if (await one(db,`select 1 from lef_journey.touch where journey=$1 and channel=$2 and state in ${campaignBusyStates}`,
         [c.journey,d.action])) return;
@@ -403,13 +538,19 @@ export async function claim(channel) {
     const t = await one(
       db,
       `select t.* from lef_journey.touch t join lef_journey.campaign j on j.id=t.journey
-      where j.owner_id=$1 and j.active and j.authorized_at is not null and t.state='queued' and t.channel=$2 and t.due<=now() order by t.due limit 1`,
+      where j.owner_id=$1 and j.active and j.authorized_at is not null and t.state='queued' and t.channel=$2 and t.after_touch is null and t.due<=now()
+      and (not t.channel_review or not (${staleBridgeSQL}) or
+        (t.channel<>'whatsapp' and not ${hasWhatsAppHistorySQL("t.person")}))
+
+      and not exists(select from lef_journey.touch other where other.person=t.person and other.id<>t.id and other.state in ('dispatching','uncertain')) order by t.due limit 1`,
       [owner(), channel],
     );
     if (!t) return null;
     const c = await context(db, t.journey, t.person);
+    if (t.channel_review && c?.bridge_offline && (channel === "whatsapp" || c.whatsapp_history)) return null;
     if (
       t.planner_revision !== c?.planner_revision || !eligible(c).includes(channel) ||
+      (t.channel_review && c.unsubscribed) || (!t.channel_review && channel === "email" && c.interaction_after_email) ||
       t.destination !==
         (channel === "email" ? c.email.trim().toLowerCase() : phone(c.phone))
     ) {
@@ -430,7 +571,7 @@ export async function claim(channel) {
     }
     const reschedule = async earliest => {
       const reserve = await reservationPlanner(db, policy, true, t.id);
-      const at = reserve(channel, t.person, earliest);
+      const at = reserve(channel, t.person, earliest, true, t.channel_review ? t.journey : null);
       if (at) await db.query("update lef_journey.touch set due=$2 where id=$1", [t.id,at]);
     };
     const mail = await one(
@@ -444,9 +585,9 @@ export async function claim(channel) {
     const usage = await one(
       db,
       `select count(*) filter(where t.channel in ('email','whatsapp'))::int n,count(*) filter(where t.channel=$2)::int per_channel,
-      bool_or(t.person=$3) duplicate,max(greatest(t.claimed,t.sent)) last from lef_journey.touch t join lef_journey.campaign j on j.id=t.journey
+      bool_or(t.person=$3 and ($5::uuid is null or t.journey<>$5 or not t.channel_review or t.channel=$2)) duplicate,max(greatest(t.claimed,t.sent)) last from lef_journey.touch t join lef_journey.campaign j on j.id=t.journey
       where j.owner_id=$1 and t.claimed is not null and (greatest(t.claimed,t.sent) at time zone $4)::date=(now() at time zone $4)::date`,
-      [owner(), channel, t.person, policy.zone],
+      [owner(), channel, t.person, policy.zone,t.channel_review ? t.journey : null],
     );
     if (usage.duplicate) {
       await reschedule(new Date());
@@ -465,8 +606,8 @@ export async function claim(channel) {
       return null;
     const recent = await one(
       db,
-      `select max(sent)+$2*interval '1 day' as earliest from lef_journey.touch where person=$1 and state='sent' and sent>now()-$2*interval '1 day' having count(*)>0`,
-      [t.person, c.min_days],
+      `select max(sent)+$2*interval '1 day' as earliest from lef_journey.touch where person=$1 and ($3::uuid is null or journey<>$3 or not channel_review) and state='sent' and sent>now()-$2*interval '1 day' having count(*)>0`,
+      [t.person, c.min_days,t.channel_review ? t.journey : null],
     );
     if (recent) {
       await reschedule(recent.earliest);
@@ -480,6 +621,8 @@ export async function claim(channel) {
   });
 }
 export async function finish(db, id, provider, channel) {
+  const children = await rows(db,`select id,channel,delay_minutes from lef_journey.touch
+    where after_touch=$1 and state='queued' order by id`,[id]);
   const t = await one(
     db,
     `update lef_journey.touch t set state='sent',sent=now(),provider_id=$2 from lef_journey.campaign j where t.id=$1 and t.channel=$3 and j.id=t.journey and j.owner_id=$4 and t.state in ('dispatching','uncertain') returning t.*`,
@@ -491,6 +634,16 @@ export async function finish(db, id, provider, channel) {
       `insert into public.note(creator,main_person_id,note_title,note_description,notes_type,date,status,archived) values($1,$2,concat_ws(' / ','WhatsApp','Company',(select campaign_phone from lef_journey.installation where owner_id=$1)), $3,'whatsapp',now(),'ready',false)`,
       [owner(), t.person, t.body],
     );
+  if (t.channel_review) {
+    // Confirmation, including a late receipt, sets dependent earliest_send in the database.
+    const policy = await sendingPolicy(db);
+    for (const child of children) {
+      const reserve = await reservationPlanner(db,policy,true,child.id);
+      const due = reserve(child.channel,t.person,new Date(+t.sent+child.delay_minutes*60000),true,t.journey);
+      if (due) await db.query("update lef_journey.touch set due=$2 where id=$1",[child.id,due]);
+    }
+    return;
+  }
   const member = await context(db, t.journey, t.person);
   const finalEmail = channel === "email" && member?.emails >= 3;
   await db.query(

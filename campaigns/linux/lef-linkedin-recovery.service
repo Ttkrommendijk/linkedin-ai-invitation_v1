@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore the campaign LinkedIn session after a confirmed logout
+After=network-online.target
+ConditionPathExists=%h/.local/share/lef-profile/credentials/linkedin-login.cred
+
+[Service]
+Type=oneshot
+LoadCredentialEncrypted=linkedin-login:%h/.local/share/lef-profile/credentials/linkedin-login.cred
+UnsetEnvironment=DEBUG PWDEBUG
+ExecStart=%h/projects/.lef-runtime/current/venv/bin/python %h/.local/share/lef-profile/linkedin_recovery.py recover
+UMask=0077
+TimeoutStartSec=100

@@ -35,11 +35,15 @@ export async function profileBridge(db, action, b) {
     for (const field of ["name","first_name","headline","company","location","about","recent_experience","excerpt_fallback"]) {
       if (typeof raw[field] === "string" && raw[field].trim()) profile[field] = raw[field].trim().slice(0,field === "about" ? 4000 : 1200);
     }
+    if (Object.hasOwn(raw,"linkedin_recipient_urn")) {
+      profile.linkedin_recipient_urn = /^urn:li:fsd_profile:[A-Za-z0-9_-]{8,120}$/.test(raw.linkedin_recipient_urn || "")
+        ? raw.linkedin_recipient_urn : null;
+    }
     if (Array.isArray(raw.recent_activity)) profile.recent_activity = raw.recent_activity.filter(post =>
       typeof post?.text === "string" && typeof post.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(post.date) &&
       /^https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:activity:\d+\/?$/.test(post.url)
     ).slice(0,3).map(({date,url,text}) => ({date,url,text:text.slice(0,950)}));
-    if (profile.name && (profile.headline || profile.about || profile.recent_experience || profile.recent_activity?.length)) {
+    if (profile.name && (profile.headline || profile.about || profile.recent_experience || profile.recent_activity?.length || profile.linkedin_recipient_urn)) {
       await db.query(`insert into public.linkedin_profile_snapshots(owner_id,profile_key,profile) values($1,$2,$3)
         on conflict(owner_id,profile_key) do update set profile=excluded.profile`,[owner(),key,profile]);
     }

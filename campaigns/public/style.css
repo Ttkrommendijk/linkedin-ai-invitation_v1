@@ -196,3 +196,7 @@ body:has(#message-view[open]) { position:fixed; inset-inline:0; top:var(--messag
 .link-facts dd { margin: 0; }
 #attribution-area .link-context { margin: .5rem 0 0; border-top: 1px solid #d4ddd7; padding-top: .4rem; }
 .link-context summary { font-weight: 500; color: #174f42; }
+
+.prompt-editor { margin: .65rem 0; border: 1px solid #c8d5ce; border-radius: 6px; }
+.prompt-editor summary { padding: .75rem; }
+.prompt-editor textarea { display: block; width: calc(100% - 1.5rem); margin: 0 .75rem .75rem; min-height: 11rem; height: clamp(11rem, 38vh, 24rem); resize: vertical; line-height: 1.55; }

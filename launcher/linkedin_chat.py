@@ -57,6 +57,7 @@ class LinkedInChat:
                     raise RuntimeError('Chat changed while verifying alternate profile URL.')
                 result=refreshed
             self.history_state=result.get('history_state')
+            self.verified_recipients=recipients | {self.profile_key(url)}
             if self.history_state not in ('empty','present'):raise RuntimeError('Chat history is unknown; no message sent.')
             chat=self.page.locator('[data-lef-chat-root="active"]')
             editor=chat.locator('[data-lef-chat-editor="active"]')
@@ -70,6 +71,7 @@ class LinkedInChat:
         for href in links.evaluate_all('(nodes)=>nodes.map(e=>e.href)'):
             recipients.add(self.profile_key(href))
         if recipients != {self.profile_key(url)}: raise RuntimeError('Chat recipient URL could not be verified. No message sent.')
+        self.verified_recipients=recipients
         editors = chat.locator('[contenteditable="true"].msg-form__contenteditable:visible')
         history = chat.locator('.msg-s-message-list')
         chips = chat.locator('.msg-connections-typeahead__recipient')
@@ -187,10 +189,38 @@ class LinkedInChat:
         legacy=history.locator('.msg-s-event-listitem--self[data-event-urn^="urn:li:msg_message:"], .msg-s-event-listitem--self[data-event-urn^="urn:li:fsd_message:"]')
         sent=legacy.or_(outgoing).locator('.msg-s-event-listitem__body')
         values=sent.all_inner_texts()
-        matched=any(self.message_text(value)==self.message_text(text) for value in values)
+        matches=[index for index,value in enumerate(values) if self.message_text(value)==self.message_text(text)]
+        matched=bool(matches)
         self.confirmation_details.update(reason='confirmed' if matched else 'outgoing_text_differs' if values else 'no_server_identified_outgoing_message',eligible_outgoing_count=len(values))
+        if len(matches)==1:
+            self.confirmation_details['message_id']=sent.nth(matches[0]).evaluate('(e)=>e.closest("[data-event-urn]")?.getAttribute("data-event-urn")')
         if not matched and values:self.confirmation_details['comparison']=self.text_difference(text,values[-1])
         return matched
+
+    def replies_after(self, url, anchor):
+        """Return only sender-verified messages following the exact outgoing event."""
+        _, _, history=self.view(url)
+        events=history.locator('.msg-s-event-listitem[data-event-urn]').evaluate_all('''nodes=>nodes.map(event=>{
+          const group=event.closest('.msg-s-message-group, .msg-s-message-list__event');
+          const selector='.msg-s-message-group__profile-link[href*="/in/"], .msg-s-message-group__name a[href*="/in/"], a.msg-s-message-group__name[href*="/in/"]';
+          const sender=event.querySelector(selector) || group?.querySelector(selector);
+          return {id:event.getAttribute('data-event-urn'),body:event.querySelector('.msg-s-event-listitem__body')?.innerText||'',
+            sender:sender?.href||'',outgoing:event.classList.contains('msg-s-event-listitem--self') ||
+              !!event.querySelector('.msg-s-event-with-indicator__sending-indicator--sent')};
+        })''')
+        matches=[index for index,event in enumerate(events) if event['id']==anchor and event['outgoing']]
+        if len(matches)!=1:
+            raise RuntimeError('The confirmed campaign message is not visible in this chat.')
+        replies=[]
+        for event in events[matches[0]+1:]:
+            if event['outgoing'] or not re.fullmatch(r'urn:li:(?:msg_message|fsd_message):\S{1,500}',event['id'] or ''):
+                continue
+            try:sender=self.profile_key(event['sender'])
+            except ValueError:continue
+            body=event['body'].strip()
+            if sender in self.verified_recipients and body:
+                replies.append({'id':event['id'],'body':body[:4000]})
+        return replies
 
     def confirmation_diagnostic(self):
         details=dict(getattr(self,'confirmation_details',{}))

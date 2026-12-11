@@ -1,0 +1,25 @@
+.record-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.record-add-actions > button {
+  appearance: none;
+  width: auto;
+  min-height: 32px;
+  max-width: 100%;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid #bcbcbc;
+  border-radius: 8px;
+  background: #efefef;
+  color: #12656b;
+  font: 400 14px/1.25 system-ui, sans-serif;
+}
+.record-add-actions > button:hover { background: #e5eaea }
+.record-add-actions > button:focus-visible { outline: 3px solid #378e96; outline-offset: 2px }
+@media (pointer: coarse) {
+  .record-add-actions > button { min-height: 44px }
+}

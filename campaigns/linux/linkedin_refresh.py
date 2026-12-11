@@ -9,11 +9,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as BrowserTimeout, sync_playwright
+
+import linkedin_recovery as recovery
 
 RUNTIME = Path.home() / "projects/.lef-runtime"
 PROFILE = RUNTIME / "state/campaign-linkedin"
 EXTENSION = RUNTIME / "current/extension"
+
+def recipient_on_page(page, *, wait=False):
+    path = Path(__file__).with_name("linkedin-recipient.js")
+    if not path.exists():
+        repo_path = Path(__file__).resolve().parents[2] / "src/content/linkedin-recipient.js"
+        path = repo_path if repo_path.exists() else EXTENSION / "src/content/linkedin-recipient.js"
+    check = "() => {\n" + path.read_text(encoding="utf-8") + "\nreturn verifiedLinkedInRecipientUrn();\n}"
+    return page.wait_for_function(check, timeout=8000).json_value() if wait else page.evaluate(check)
 
 
 def canonical_key(url):
@@ -32,7 +42,8 @@ def browser(headless=True, *, load_extension=True):
     with (PROFILE.parent / "campaign-linkedin.lock").open("a") as lock, sync_playwright() as pw:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ctx = pw.chromium.launch_persistent_context(str(PROFILE), channel="chromium", headless=headless,
-            env={k: v for k, v in os.environ.items() if k not in {"BRIDGE_TOKEN", "CAMPAIGN_ORIGIN"}},
+            env={k: v for k, v in os.environ.items()
+                 if k not in {"BRIDGE_TOKEN", "CAMPAIGN_ORIGIN", "CREDENTIALS_DIRECTORY"}},
             args=args, service_workers="allow" if load_extension else "block")
         try:
             yield ctx
@@ -50,6 +61,8 @@ def extract(url):
                    {"image", "font", "media"} else route.fallback())
         page.goto(url, wait_until="domcontentloaded", timeout=25000)
         if canonical_key(page.url) != key:
+            if reason := recovery.interruption(page.url):
+                raise recovery.SignInRequired(reason)
             raise ValueError("LinkedIn sign-in or profile redirect")
         heading = page.wait_for_function("""() => {
           const visible = e => e.getClientRects().length && e.innerText.trim();
@@ -89,6 +102,12 @@ def extract(url):
             profile.pop("excerpt_fallback", None)
         if heading.get("headline") and not profile.get("headline"):
             profile["headline"] = heading["headline"]
+        try:
+            profile["linkedin_recipient_urn"] = recipient_on_page(page, wait=True)
+        except BrowserTimeout:
+            profile["linkedin_recipient_urn"] = ""
+        from linkedin_dm import prime_delivery_session
+        prime_delivery_session(ctx)
         activity = page.get_by_role("heading", name=re.compile(r"^(Atividades?|Activity)$", re.I)).first
         try:
             activity.scroll_into_view_if_needed(timeout=9000)
@@ -130,15 +149,25 @@ def api(action, data, *, bridge="profile"):
 
 
 def run():
+    if recovery.held():
+        return
     job = api("claim", {})
     if not job.get("id"):
         return
     result = {"id": job["id"]}
+    sign_in = None
     try:
         result["profile"] = extract(job["url"])
+    except recovery.SignInRequired as error:
+        sign_in = error.reason
+        print("LinkedIn profile refresh requires sign-in.", flush=True)
     except Exception as error:
         print("Profile unavailable:", type(error).__name__, flush=True)
-    api("result", result)
+    try:
+        api("result", result)
+    finally:
+        if sign_in:
+            recovery.request_recovery(sign_in)
 
 
 if __name__ == "__main__":
@@ -149,6 +178,11 @@ if __name__ == "__main__":
         with browser(headless=False) as ctx:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
-            page.wait_for_url("**/feed/**", timeout=600000)
+            page.wait_for_url(recovery.on_feed, timeout=600000)
+            if recovery.HOLD.exists():
+                from linkedin_dm import prime_delivery_session
+                if not prime_delivery_session(ctx):
+                    raise recovery.SignInRequired("verification")
+                recovery.clear_hold()
     else:
         run()

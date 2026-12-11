@@ -6,11 +6,17 @@ import os
 import re
 import secrets
 import sqlite3
-from contextlib import closing
-from urllib.parse import parse_qs, quote, urlsplit
+import stat
+from contextlib import closing, contextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
-from linkedin_refresh import PROFILE, api, browser, canonical_key
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
+
+import linkedin_recovery as recovery
+from linkedin_refresh import PROFILE, api, browser, canonical_key, recipient_on_page
 
 
 ORIGIN = "https://www.linkedin.com"
@@ -21,6 +27,8 @@ MESSAGES_QUERY = "messengerMessages.b88ffdf26effae7a346a4df9ee0e764c"
 PROFILE_URN = re.compile(r"urn:li:fsd_profile:[A-Za-z0-9_-]{8,120}")
 MESSAGE_URN = re.compile(r"urn:li:(?:msg_message|fsd_message):\S{1,500}")
 CONVERSATION_URN = re.compile(r"urn:li:msg_conversation:\([^\s]{1,500}\)")
+SESSION_FILE = PROFILE.parent / "campaign-linkedin-api-session.json"
+SESSION_COOKIES = {"li_at", "JSESSIONID"}
 
 
 class LinkedInError(RuntimeError):
@@ -32,6 +40,8 @@ def campaign(action, data=None):
 
 
 def profile_urn(value):
+    if not isinstance(value, str):
+        raise LinkedInError("Unexpected LinkedIn profile reference")
     prefix = "urn:li:fsd_profile:"
     candidate = value if value.startswith("urn:") else prefix + value
     if not PROFILE_URN.fullmatch(candidate):
@@ -41,15 +51,21 @@ def profile_urn(value):
 
 class LinkedIn:
     def __init__(self, context):
-        self.context = context
         context.route("**/*", lambda route: route.continue_()
                       if route.request.method in {"GET", "HEAD"} else route.abort())
         self.page = context.pages[0] if context.pages else context.new_page()
         response = self.page.goto(ORIGIN + "/feed/", wait_until="domcontentloaded", timeout=15000)
         location = urlsplit(self.page.url)
+        if reason := recovery.interruption(self.page.url):
+            raise recovery.SignInRequired(reason)
         if not response or not response.ok or location.hostname != "www.linkedin.com" or not location.path.startswith("/feed/"):
             raise LinkedInError("LinkedIn sign-in required on the Linux campaign profile")
-        cookies = {item["name"]: item["value"] for item in context.cookies(ORIGIN)}
+        self.authenticate(context.request, context.cookies(ORIGIN))
+
+    def authenticate(self, transport, cookies):
+        self.transport = transport
+        self.cookies = [item for item in cookies if item["name"] in SESSION_COOKIES]
+        cookies = {item["name"]: item["value"] for item in self.cookies}
         if not cookies.get("li_at") or not cookies.get("JSESSIONID"):
             raise LinkedInError("LinkedIn session is incomplete")
         self.headers = {"accept": "application/json", "csrf-token": cookies["JSESSIONID"].strip('"'),
@@ -60,11 +76,11 @@ class LinkedIn:
     def request(self, path, body=None):
         options = {"headers": self.headers, "timeout": 12000, "max_redirects": 0}
         if body is None:
-            response = self.context.request.get(ORIGIN + path, **options)
+            response = self.transport.get(ORIGIN + path, **options)
         else:
             headers = {**self.headers, "content-type": "text/plain;charset=UTF-8", "origin": ORIGIN,
                        "referer": ORIGIN + "/messaging/compose/"}
-            response = self.context.request.post(ORIGIN + path, data=json.dumps(body), **{**options, "headers": headers})
+            response = self.transport.post(ORIGIN + path, data=json.dumps(body), **{**options, "headers": headers})
         if not response.ok or "json" not in response.headers.get("content-type", "").lower():
             raise LinkedInError(f"Unexpected LinkedIn API response (HTTP {response.status})")
         value = response.json()
@@ -79,32 +95,10 @@ class LinkedIn:
         response = self.page.goto(ORIGIN + "/in/" + key + "/", wait_until="domcontentloaded", timeout=15000)
         if not response or not response.ok or canonical_key(self.page.url) != key:
             raise LinkedInError("LinkedIn profile could not be verified")
-        hrefs = self.page.wait_for_function("""() => {
-            const visible = node => node.getClientRects().length > 0;
-            const title = document.title.split('|')[0].replace(/^[(][0-9]+[)] */, '').trim();
-            const heading = [...document.querySelectorAll('main h1, main h2')].find(node =>
-                visible(node) && (node.innerText || '').trim() === title);
-            for (let box = heading, level = 0; box && box.tagName !== 'MAIN' && level < 9; box = box.parentElement, level++) {
-                const links = [...box.querySelectorAll('a[href*="/messaging/compose"]')]
-                    .filter(visible).map(link => link.href);
-                if (links.length) return links;
-            }
-            return false;
-        }""", timeout=8000).json_value()
-        recipients = set()
-        for href in hrefs:
-            parsed = urlsplit(href)
-            if parsed.scheme != "https" or parsed.netloc != "www.linkedin.com" or parsed.path.rstrip("/") != "/messaging/compose":
-                raise LinkedInError("Unexpected LinkedIn compose link")
-            args = parse_qs(parsed.query)
-            for key in ("profileUrn", "recipient"):
-                values = args.get(key, [])
-                if len(values) != 1:
-                    raise LinkedInError("Missing LinkedIn recipient reference")
-                recipients.add(profile_urn(values[0]))
-        if len(recipients) != 1 or self.mailbox in recipients:
+        recipient = profile_urn(recipient_on_page(self.page, wait=True))
+        if recipient == self.mailbox:
             raise LinkedInError("LinkedIn recipient does not resolve to one distinct account")
-        return recipients.pop()
+        return recipient
 
     def collection(self, query, variables, key):
         response = self.request(f"{GRAPHQL}?queryId={query}&variables={variables}")
@@ -143,6 +137,64 @@ def open_journal():
         conversation text, message text, delivered integer
     )""")
     return journal
+
+
+def save_session(linkedin):
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=SESSION_FILE.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump({"mailbox": linkedin.mailbox, "cookies": linkedin.cookies}, output)
+        os.replace(temporary, SESSION_FILE)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+def prime_delivery_session(context):
+    linkedin = LinkedIn.__new__(LinkedIn)
+    try:
+        linkedin.authenticate(context.request, context.cookies(ORIGIN))
+        save_session(linkedin)
+    except (BrowserError, OSError, LinkedInError):
+        print("LinkedIn API session could not be cached.", flush=True)
+        return False
+    return True
+
+
+def read_saved_session():
+    try:
+        with os.fdopen(os.open(SESSION_FILE, os.O_RDONLY | os.O_NOFOLLOW)) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise LinkedInError("LinkedIn API session is not private")
+            saved = json.load(source)
+    except (OSError, ValueError, LinkedInError):
+        return None
+    return saved if isinstance(saved, dict) else None
+
+
+@contextmanager
+def direct_session():
+    saved = read_saved_session()
+    if saved is None:
+        yield None
+        return
+    with sync_playwright() as driver:
+        context = None
+        linkedin = None
+        try:
+            context = driver.request.new_context(storage_state={"cookies": saved["cookies"], "origins": []})
+            candidate = LinkedIn.__new__(LinkedIn)
+            candidate.authenticate(context, saved["cookies"])
+            if candidate.mailbox == saved["mailbox"]:
+                linkedin = candidate
+        except (BrowserError, KeyError, TypeError, ValueError, LinkedInError):
+            pass
+        try:
+            yield linkedin
+        finally:
+            if context is not None:
+                context.dispose()
 
 
 def record_receipt(journal, touch, receipt, mailbox):
@@ -186,11 +238,24 @@ def deliver(linkedin, journal, job):
     if journal.execute("select 1 from send_attempt where touch=?", (touch,)).fetchone():
         campaign("defer", target)
         return
-    recipient = linkedin.recipient(job["destination"])
-    if linkedin.conversations(recipient):
+    try:
+        if job.get("recipient_urn"):
+            recipient = profile_urn(job["recipient_urn"])
+        else:
+            recipient = linkedin.recipient(job["destination"])
+            if not campaign("recipient", {**target, "recipient_urn": recipient}).get("saved"):
+                raise LinkedInError("LinkedIn recipient evidence could not be saved")
+        if recipient == linkedin.mailbox:
+            raise LinkedInError("The destination matches the sender account")
+        existing = linkedin.conversations(recipient)
+    except (BrowserTimeout, TimeoutError, LinkedInError) as error:
+        campaign("defer", target)
+        print(f"LinkedIn recipient verification deferred: {type(error).__name__}", flush=True)
+        return
+    if existing:
         campaign("skip", target)
         return
-    evidence = {**target, "body": job["body"]}
+    evidence = {**target, "body": job["body"], "recipient_urn": recipient}
     if not campaign("claim", evidence).get("claimed") or not campaign("verify", evidence).get("verified"):
         return
     # Persist intent before submitting. A timeout or restart can only trigger readback.
@@ -229,17 +294,38 @@ def monitor(linkedin, journal, job):
         campaign("replies", {**target, "anchor": attempt["message"], "messages": replies[start:start + 20]})
 
 
+def process_jobs(linkedin, journal, queue, monitoring):
+    if monitoring:
+        monitor(linkedin, journal, monitoring[0])
+    if queue:
+        deliver(linkedin, journal, queue[0])
+
+
 def run():
+    if recovery.held():
+        return
     queue = campaign("queue")
     monitoring = campaign("monitor")
     if not queue and not monitoring:
         return
-    with closing(open_journal()) as journal, browser(load_extension=False) as context:
-        linkedin = LinkedIn(context)
-        if monitoring:
-            monitor(linkedin, journal, monitoring[0])
-        if queue:
-            deliver(linkedin, journal, queue[0])
+    with closing(open_journal()) as journal:
+        if not queue or queue[0].get("recipient_urn"):
+            with direct_session() as linkedin:
+                if linkedin is not None:
+                    process_jobs(linkedin, journal, queue, monitoring)
+                    return
+        try:
+            with browser(load_extension=False) as context:
+                linkedin = LinkedIn(context)
+                try:
+                    save_session(linkedin)
+                except OSError:
+                    print("LinkedIn API session could not be cached.", flush=True)
+                process_jobs(linkedin, journal, queue, monitoring)
+        except recovery.SignInRequired as error:
+            recovery.request_recovery(error.reason)
+            if not recovery.held():
+                raise
 
 
 if __name__ == "__main__":
@@ -255,7 +341,7 @@ if __name__ == "__main__":
                 print(json.dumps({"recipient_verified": True, "existing_conversations": len(linkedin.conversations(recipient))}))
         else:
             run()
-    except LinkedInError as error:
+    except (LinkedInError, recovery.SignInRequired) as error:
         print(f"LinkedIn campaign connector: {error}", flush=True)
         raise SystemExit(1) from None
     except Exception as error:

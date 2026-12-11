@@ -4,6 +4,8 @@ The CRM is available as a web app on desktop and mobile. Sign in with your CRM a
 
 [Campaign outreach and WhatsApp monitoring](docs/campaign-and-whatsapp-operations.md) covers daily operation, CRM notes, outage recovery and the two near-term scaling recommendations.
 
+[Multichannel campaign rollout plan](docs/engineering/multichannel-campaign-plan.md) covers shared sending limits, channel prompts, next-action decisions and LinkedIn outreach.
+
 CRM email setup and deployment status: [Resend integration](docs/crm-email-resend.md).
 
 Local Windows executable: [LEF launcher, dry-run and invitation verification](docs/windows-launcher.md).

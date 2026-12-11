@@ -4,7 +4,7 @@ const campaigns = LEFSupabaseCampaigns;
 const notes = LEFSupabaseNotes;
 const $ = (id) => document.getElementById(id);
 let generation = 0;
-let savedPersonRoute = "";
+let captureFeedback;
 
 function el(tag, text, attrs = {}) {
   const node = document.createElement(tag);
@@ -62,7 +62,9 @@ function companyContactLink(url) {
   try {
     const profile = new URL(url);
     if (profile.protocol === "https:" && /(^|\.)linkedin\.com$/i.test(profile.hostname)) {
-      box.append(el("a","in",{href:profile.href,class:"contact-icon linkedin",title:"LinkedIn","aria-label":"LinkedIn"}));
+      const anchor = el("a", null, {href:profile.href,class:"contact-icon linkedin",title:"LinkedIn","aria-label":"LinkedIn"});
+      anchor.append(el("span", "in", {"aria-hidden":"true"}));
+      box.append(anchor);
     }
   } catch {}
   return box;
@@ -87,9 +89,6 @@ function campaignForm(done) {
   });
 }
 async function listScreen(tab, params, box) {
-  const page = Math.max(1, parseInt(params.get("page"),10)||1);
-  const search = params.get("q") || "";
-  const campaign = params.get("campaign") || "";
   const title = {companies:"Companies",persons:"Persons",campaigns:"Tags"}[tab];
   box.append(el("h1",title));
   if (tab === "persons") {
@@ -106,37 +105,164 @@ async function listScreen(tab, params, box) {
       r.campaign_name,link("View persons",route("persons",{campaign:r.campaign_name}))])));
     return;
   }
-  const field = el("input",null,{type:"search"});
-  field.value = search;
-  const searchForm=form("Search",[labelled("Search "+title.toLowerCase(),field)],() => {
-    location.hash = route(tab,{q:field.value.trim(),campaign});
+  await companyListScreen(params, box);
+}
+async function companyListScreen(params, box) {
+  const labels = ["Company", "Sector", "Persons", "Tags", "Contact"];
+  const fields = ["company_name", "sector", "linked_person_count", "campaigns", null];
+  const pageSizes = [10, 25, 50];
+  const requestedSort = params.get("sort");
+  const requestedArchive = params.get("archived");
+  const requestedSize = Number(params.get("size"));
+  const state = {
+    page: Math.max(1, parseInt(params.get("page"), 10) || 1),
+    size: pageSizes.includes(requestedSize) ? requestedSize : 25,
+    q: params.get("q") || "",
+    campaign: params.get("campaign") || "",
+    archived: ["", "1"].includes(requestedArchive) ? requestedArchive : "0",
+    sort: requestedSort && fields.includes(requestedSort) ? requestedSort : fields[0],
+    dir: params.get("dir") === "desc" ? "desc" : "asc",
+    filtersOpen: params.get("filtersOpen") === "1" ? "1" : "",
+  };
+  const listRoute = changes => route("companies", {...state, ...changes});
+  const loadRows = ({page, size, q, campaign, archived, sort, dir}) => companies.supabaseListCompaniesOverview({
+    page, pageSize:size, search:q, filters:{archived,campaign}, sortField:sort, sortDir:dir,
   });
-  const clear=el("button","×",{type:"button","aria-label":"Clear search",class:"clear-search"});
-  clear.hidden=!search;
-  field.oninput=()=>{clear.hidden=!field.value && !search;};
-  clear.onclick=()=>{field.value=""; location.hash=route(tab); clear.hidden=true;field.focus();};
-  field.onsearch=()=>{if(!field.value) clear.click();};
-  searchForm.firstChild.append(clear);
-  box.append(searchForm);
-  if (campaign) box.append(el("p","Tag · "+campaign), link("Clear filter",route(tab)));
-  const fields=["company_name","sector","linked_person_count","campaigns",null];
-  const sortField=fields.includes(params.get("sort")) && params.get("sort") ? params.get("sort"):fields[0];
-  const sortDir=params.get("dir")==="desc"?"desc":"asc";
-  const options = {page,pageSize:25,includeEmail:true,sortField,sortDir,
-    filters:{archived:"0",campaign},search};
-  const result = await companies.supabaseListCompaniesOverview(options);
-  const back = route(tab,Object.fromEntries(params));
-  const rows = result.rows.map(r =>
-    [link(r.company_name || "Unnamed company",route(tab,{id:r.company_id,back})),r.sector,r.linked_person_count,r.campaigns,companyContactLink(r.linkedin_url)]);
-  box.append(table(["Company","Sector","Persons","Tags","Contact"],rows,{
-    fields,state:{sortField,sortDir},change:next=>{location.hash=route(tab,{q:search,campaign,sort:next.sortField,dir:next.sortDir});}
-  }));
-  const pager = el("div",null,{class:"pager"});
-  const pageLink = n => route(tab,{q:search,campaign,page:n,sort:sortField,dir:sortDir});
-  if (page>1) pager.append(link("Previous",pageLink(page-1)));
-  pager.append(el("span","Page "+page));
-  if (result.total != null ? page*25<result.total : rows.length===25) pager.append(link("Next",pageLink(page+1)));
-  box.append(pager);
+  const [initial, tags] = await Promise.all([loadRows(state), campaigns.supabaseListCampaigns()]);
+  const panel = el("section", null, {class:"company-list"});
+  box.append(panel);
+  const actions = el("div", null, {class:"record-add-actions"});
+  const manual = el("button", "Add company", {type:"button"});
+  const linkedin = el("button", "Add LinkedIn profile", {type:"button"});
+  manual.onclick = () => { location.hash = route("capture", {company:"manual", back:listRoute()}); };
+  linkedin.onclick = () => { location.hash = route("capture", {back:listRoute()}); };
+  actions.append(manual, linkedin);
+  panel.append(actions);
+
+  const search = el("input", null, {type:"search", placeholder:"Search company/tag"});
+  search.value = state.q;
+  const clear = el("button", "×", {type:"button", "aria-label":"Clear search", class:"clear-search"});
+  clear.hidden = !search.value;
+  const searchLabel = labelled("Search", search);
+  searchLabel.append(clear);
+  const searchForm = el("form", null, {class:"company-search"});
+  searchForm.append(searchLabel);
+
+  const controls = el("div", null, {class:"company-mobile-controls"});
+  const filters = el("div", null, {id:"company-filters", class:"company-filters"});
+  const toggle = el("button", "Filters", {type:"button", "aria-controls":filters.id});
+  const sort = el("select", null, {"aria-label":"Sort companies by"});
+  fields.forEach((field, i) => { if (field) sort.add(new Option(labels[i], field)); });
+  const direction = el("button", null, {type:"button", "aria-label":"Reverse sort direction"});
+  controls.append(toggle, sort, direction);
+
+  const tagFilter = el("select");
+  tagFilter.append(el("option", "All tags", {value:""}));
+  const tagNames = new Set(tags.map(row => row.campaign_name?.trim()).filter(Boolean));
+  if (state.campaign) tagNames.add(state.campaign);
+  for (const name of tagNames) tagFilter.append(el("option", name, {value:name}));
+  tagFilter.value = state.campaign;
+  const archiveFilter = el("select");
+  for (const [value, label] of [["", "All"], ["0", "Active"], ["1", "Archived"]]) {
+    archiveFilter.append(el("option", label, {value}));
+  }
+  archiveFilter.value = state.archived;
+  filters.append(labelled("Tag", tagFilter), labelled("Archived", archiveFilter));
+  const pills = el("div", null, {class:"company-filter-pills"});
+  const results = el("div");
+  const pager = el("div", null, {class:"pager company-pager"});
+  const size = el("select", null, {"aria-label":"Companies per page"});
+  for (const count of pageSizes) size.add(new Option(count, count));
+  size.value = state.size;
+  const previous = el("button", "Prev", {type:"button"});
+  const next = el("button", "Next", {type:"button"});
+  const range = el("span", null, {"aria-live":"polite"});
+  pager.append(size, previous, next, range);
+  panel.append(searchForm, controls, filters, pills, results, pager);
+
+  let result = initial;
+  let searchTimer;
+  let request = 0;
+  let listHash = location.hash;
+  const isCurrent = () => panel.isConnected && location.hash === listHash;
+  function saveListState() {
+    history.replaceState(null, "", listRoute());
+    listHash = location.hash;
+  }
+  function updateControls() {
+    const expanded = state.filtersOpen === "1";
+    toggle.setAttribute("aria-expanded", String(expanded));
+    filters.classList.toggle("expanded", expanded);
+    sort.value = state.sort;
+    direction.textContent = state.dir === "asc" ? "Ascending" : "Descending";
+    pills.replaceChildren();
+    for (const [label, field, defaultValue] of [["Tag",tagFilter,""], ["Archived",archiveFilter,"0"]]) {
+      if (field.value === defaultValue) continue;
+      const name = label + " · " + field.selectedOptions[0].textContent;
+      const pill = el("button", name + " ×", {type:"button", "aria-label":"Remove " + name});
+      pill.onclick = () => { field.value = defaultValue; refresh(); };
+      pills.append(pill);
+    }
+  }
+  function drawRows() {
+    const back = listRoute();
+    const rows = result.rows.map(r => [
+      link(r.company_name || "Unnamed company", route("companies", {id:r.company_id,back})),
+      r.sector, r.linked_person_count, r.campaigns, companyContactLink(r.linkedin_url),
+    ]);
+    const grid = table(labels, rows, {
+      fields, state:{sortField:state.sort, sortDir:state.dir},
+      change:next => refresh({sort:next.sortField, dir:next.sortDir}),
+    });
+    const offset = (state.page-1)*state.size;
+    const visibleRange = rows.length ? `${offset+1}–${offset+rows.length}` : "0";
+    range.textContent = result.total == null ? visibleRange : `${visibleRange} of ${result.total}`;
+    previous.disabled = state.page <= 1;
+    next.disabled = result.total == null ? rows.length < state.size : offset+rows.length >= result.total;
+    results.replaceChildren(grid);
+  }
+  async function refresh(changes) {
+    clearTimeout(searchTimer);
+    if (!isCurrent()) return;
+    Object.assign(state, {page:1, q:search.value.trim(), campaign:tagFilter.value, archived:archiveFilter.value}, changes);
+    saveListState();
+    updateControls();
+    const token = ++request;
+    results.setAttribute("aria-busy", "true");
+    $("status").textContent = "";
+    try {
+      const next = await loadRows(state);
+      if (token === request && isCurrent()) {
+        result = next;
+        drawRows();
+      }
+    } catch (error) {
+      if (token === request && isCurrent()) $("status").textContent = error.message;
+    } finally {
+      if (token === request) results.removeAttribute("aria-busy");
+    }
+  }
+  search.oninput = () => {
+    clear.hidden = !search.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(refresh, 250);
+  };
+  searchForm.onsubmit = event => { event.preventDefault(); refresh(); };
+  clear.onclick = () => { search.value = ""; clear.hidden = true; search.focus(); refresh(); };
+  tagFilter.onchange = archiveFilter.onchange = () => refresh();
+  toggle.onclick = () => {
+    state.filtersOpen = state.filtersOpen ? "" : "1";
+    saveListState();
+    updateControls();
+    if (!results.hasAttribute("aria-busy")) drawRows();
+  };
+  sort.onchange = () => refresh({sort:sort.value, dir:"asc"});
+  direction.onclick = () => refresh({dir:state.dir === "asc" ? "desc" : "asc"});
+  size.onchange = () => refresh({size:Number(size.value)});
+  previous.onclick = () => refresh({page:state.page-1});
+  next.onclick = () => refresh({page:state.page+1});
+  updateControls();
+  drawRows();
 }
 function extensionScreen(tab,params,box) {
   const back=params.get("back");
@@ -147,6 +273,20 @@ function extensionScreen(tab,params,box) {
   box.append(el("iframe",null,{src:"detail.html?"+query,title:tab==="todo"?"Comunicação":"CRM details",class:"extension-screen"}));
 }
 function sharedProfile(value) { return LEFUtils.personProfileUrl(value); }
+function sharedCompany(value) {
+  try {
+    let input = value.trim();
+    if (/^https?%3a/i.test(input)) input = decodeURIComponent(input);
+    const links = input.match(/https:\/\/[^\s<>"\u201c\u201d]+/gi) || [];
+    if (links.length !== 1) return "";
+    const page = new URL(links[0]);
+    if (page.protocol !== "https:" || page.username || page.password || page.port ||
+        !/^(?:[a-z]+\.)?linkedin\.com$/i.test(page.hostname) ||
+        !/^\/(company|school)\/(?:[a-z0-9_-]|%[a-f0-9]{2})+(?:\/|$)/i.test(page.pathname)) return "";
+    const url = LEFUtils.canonicalizeLinkedInUrl(page.href);
+    return url.length <= 500 ? url : "";
+  } catch { return ""; }
+}
 async function profileRequest(action, data) {
   const response = await gateway(action, data);
   if (response.status === 401) {
@@ -157,6 +297,13 @@ async function profileRequest(action, data) {
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not check this profile.");
   return result;
+}
+function finishCapture(destination, message) {
+  captureFeedback = {destination, message};
+  location.replace(destination);
+}
+function companyCaptureRoute(company, back) {
+  return route("companies", {id:company.company_id, back:back.startsWith("#companies") ? back : "#companies"});
 }
 function showProfileMatches(box, matches) {
   box.append(el("p", "Already in CRM. Review the matching contact:"));
@@ -179,26 +326,76 @@ async function lookupCaptureName(url) {
   return (match.fullName?.trim() || [match.firstName, match.lastName].filter(Boolean).join(" ").trim());
 }
 async function captureScreen(params, box) {
-  box.append(el("h1", "Add LinkedIn profile"));
   const shared = params.get("url") || "";
-  const url = sharedProfile(shared);
-  if (!url) {
-    const field = el("input", null, {type:"url", required:"", placeholder:"https://www.linkedin.com/in/…"});
-    field.value = shared;
-    if (params.has("url")) box.append(el("p", shared
-      ? "The shortcut sent the text below. Paste the full LinkedIn profile link to continue."
-      : "The shortcut opened LEF without a link. In Shortcuts, check the variable after url= in the Text action."));
-    box.append(form("Continue", [labelled("LinkedIn profile link", field)], () => {
-      const clean = sharedProfile(field.value);
-      if (!clean) throw new Error("Enter a LinkedIn person profile URL.");
-      location.hash = route("capture", {url:clean});
+  const personId = params.get("person") || "";
+  const companyUrl = sharedCompany(shared);
+  const personUrl = personId ? "" : sharedProfile(shared);
+  const back = params.get("back") || "";
+  const manualCompany = params.get("company") === "manual" && !shared && !personId;
+  box.append(el("h1", manualCompany ? "Add company" : personId ? "Add and link a company" : "Add LinkedIn profile"));
+  if (/^#(?:companies|persons)(?:\?|$)/.test(back)) box.append(link("← Back", back));
+  if (manualCompany) {
+    const name = el("input", null, {required:"", maxlength:"500", autocomplete:"organization"});
+    const captureHash = location.hash;
+    box.append(form("Save company", [labelled("Company name", name)], async () => {
+      const value = name.value.trim();
+      if (!value) throw new Error("Enter the company name.");
+      const result = await profileRequest("create-company", {name:value, confirmed:true});
+      if (location.hash === captureHash) {
+        finishCapture(companyCaptureRoute(result.company, back), result.created ? "Company saved." : "Company already in CRM.");
+      }
     }));
     return;
   }
-  box.append(el("p", url));
+  if (!companyUrl && !personUrl) {
+    const placeholder = personId ? "https://www.linkedin.com/company/…" : "https://www.linkedin.com/in/…";
+    const field = el("input", null, {inputmode:"url", required:"", placeholder});
+    field.value = shared;
+    if (params.has("url")) box.append(el("p", shared
+      ? "Paste the full LinkedIn link to continue."
+      : "The shortcut opened LEF without a link. In Shortcuts, check the variable after url= in the Text action."));
+    box.append(form("Continue", [labelled(personId ? "LinkedIn company link" : "LinkedIn profile link", field)], () => {
+      const clean = sharedCompany(field.value) || (!personId && sharedProfile(field.value));
+      if (!clean) throw new Error(personId ? "Enter a LinkedIn company or school URL." :
+        "Enter a LinkedIn person, company, or school URL.");
+      const values = {url:clean};
+      if (personId) values.person = personId;
+      if (back) values.back = back;
+      location.hash = route("capture", values);
+    }));
+    return;
+  }
   const token = generation;
   const captureHash = location.hash;
   const active = () => token === generation && location.hash === captureHash;
+  box.append(el("p", companyUrl || personUrl));
+  if (companyUrl) return captureCompanyScreen(companyUrl, personId, back, box, active);
+  return capturePersonScreen(personUrl, box, active);
+}
+async function captureCompanyScreen(url, personId, back, box, active) {
+  const {company} = await profileRequest("lookup-company-profile", {url});
+  if (!active()) return;
+  if (company && !personId) {
+    location.replace(companyCaptureRoute(company, back));
+    return;
+  }
+  const name = el("input", null, {required:"", maxlength:"500", autocomplete:"organization"});
+  if (company) box.append(el("p", company.company_name));
+  const fields = company ? [] : [labelled("Company name", name)];
+  const submitLabel = company ? "Link company" : personId ? "Save and link company" : "Save company";
+  box.append(form(submitLabel, fields, async () => {
+    const companyName = name.value.trim();
+    if (!company && !companyName) throw new Error("Enter the company name.");
+    const result = await profileRequest("capture-company-profile", {url, name:companyName, personId, confirmed:true});
+    if (!active()) return;
+    if (personId) {
+      finishCapture(route("persons", {id:personId}), "Company linked to person.");
+    } else {
+      finishCapture(companyCaptureRoute(result.company, back), result.created ? "Company saved." : "");
+    }
+  }));
+}
+async function capturePersonScreen(url, box, active) {
   const name = el("input", null, {required:"", maxlength:"500", autocomplete:"off"});
   name.value = "@" + new URL(url).pathname.split("/")[2].slice(0, 499);
   const resultBox = el("div");
@@ -209,8 +406,7 @@ async function captureScreen(params, box) {
     const result = await profileRequest("capture-profile", {url, name:fullName, confirmed:true});
     if (!active()) return;
     if (result.created) {
-      savedPersonRoute = route("persons", {url});
-      location.replace(savedPersonRoute);
+      finishCapture(route("persons", {url}), "Contact saved.");
       return;
     }
     const matches = result.matches || [];
@@ -286,8 +482,8 @@ async function render() {
     else await listScreen(tab,params,box);
     if (token !== generation || location.hash.slice(1) !== hash) return;
     $("view").replaceChildren(box);
-    $("status").textContent = savedPersonRoute === location.hash ? "Contact saved." : "";
-    savedPersonRoute = "";
+    $("status").textContent = captureFeedback?.destination === location.hash ? captureFeedback.message : "";
+    captureFeedback = undefined;
   } catch (error) {
     if (token === generation) $("status").textContent=error.message;
   }

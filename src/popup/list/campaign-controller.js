@@ -706,7 +706,7 @@ colorInputEl.classList.add("form-control");
           const minutes = Math.ceil((date-Date.now())/60000);
           const relative = minutes > 0 && minutes <= 120 ? " · em "+minutes+" min" : "";
           state = (m.authorized ? "Envio programado" : "Prévia · envio desativado")+" · "+
-            (m.channel === "email" ? "E-mail" : "WhatsApp")+" · "+date.toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})+relative;
+            ({email:"E-mail",whatsapp:"WhatsApp",linkedin_dm:"LinkedIn"}[m.channel] || m.channel)+" · "+date.toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})+relative;
           const view = document.createElement("button");
           view.type = "button";
           view.textContent = "Ver mensagem";

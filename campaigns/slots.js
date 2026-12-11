@@ -20,7 +20,7 @@ export function slotPlanner(policy, bookings = [], random = Math.random) {
   }
   for (const b of bookings) record(b, local(b.at).day);
   const width = (policy.end - policy.start) * 60;
-  return (channel, person, earliest, book = true) => {
+  return (channel, person, earliest, book = true, journey = null) => {
     const separate = channel === "linkedin_dm";
     const cap = separate ? policy[channel] : Math.min(policy[channel], policy.daily);
     if (!cap) return null;
@@ -37,7 +37,7 @@ export function slotPlanner(policy, bookings = [], random = Math.random) {
       const day = days.get(l.day) || [];
       const same = day.filter(b => b.channel === channel);
       if ((!separate && day.filter(b => b.channel !== "linkedin_dm").length >= policy.daily) ||
-          same.length >= cap || day.some(b => b.person === person)) {
+          same.length >= cap || day.some(b => b.person === person && (!journey || b.journey !== journey || b.channel === channel))) {
         time += (width - l.offset) * minute;
         continue;
       }
@@ -61,29 +61,29 @@ export function slotPlanner(policy, bookings = [], random = Math.random) {
         continue;
       }
       const at = new Date(time);
-      if (book) record({ person, channel, at }, l.day);
+      if (book) record({ person, channel, at, journey }, l.day);
       return at;
     }
   };
 }
 
 export async function reservationPlanner(db, policy, includeQueue, skipId = null) {
-  const booked = await rows(db, `select t.person,t.channel,
+  const booked = await rows(db, `select t.person,t.channel,case when t.channel_review then t.journey end as journey,
     case when t.state='queued' then t.due else greatest(t.sent,t.claimed) end as at
     from lef_journey.touch t join lef_journey.campaign j on j.id=t.journey
     where j.owner_id=$1 and ($3::uuid is null or t.id<>$3)
-    and (($2 and t.state='queued') or (t.claimed is not null and greatest(t.sent,t.claimed)>now()-interval '2 days'))`,
+    and (($2 and t.state='queued' and t.after_touch is null) or (t.claimed is not null and greatest(t.sent,t.claimed)>now()-interval '2 days'))`,
     [owner(), includeQueue, skipId]);
   return slotPlanner(policy, booked);
 }
 
 export async function rebuildQueue(db, policy) {
   const reserve = await reservationPlanner(db, policy, false);
-  const queue = await rows(db, `select t.id,t.person,t.channel,coalesce(t.earliest_send,t.due) earliest
+  const queue = await rows(db, `select t.id,t.person,t.channel,case when t.channel_review then t.journey end as journey,coalesce(t.earliest_send,t.due) earliest
     from lef_journey.touch t join lef_journey.campaign j on j.id=t.journey
-    where j.owner_id=$1 and t.state='queued' order by earliest,t.due,t.id`, [owner()]);
+    where j.owner_id=$1 and t.state='queued' and t.after_touch is null order by earliest,t.due,t.id`, [owner()]);
   for (const t of queue) {
-    const at = reserve(t.channel, t.person, new Date(Math.max(Date.now(), +t.earliest)));
+    const at = reserve(t.channel, t.person, new Date(Math.max(Date.now(), +t.earliest)),true,t.journey);
     if (at) await db.query("update lef_journey.touch set earliest_send=$2,due=$3 where id=$1", [t.id,t.earliest,at]);
     else await db.query("update lef_journey.touch set state='cancelled' where id=$1", [t.id]);
   }

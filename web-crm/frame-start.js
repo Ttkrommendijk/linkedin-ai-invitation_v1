@@ -42,6 +42,82 @@ function sizeMobilePersonFrame(restoreY = null) {
   },{once:true});
 }
 
+function personOutreachControls() {
+  let observer;
+  const pending = new Map();
+  return (body, rows) => {
+    observer?.disconnect();
+    const loaders = new Map();
+    observer = new IntersectionObserver((entries, activeObserver) => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting) continue;
+        activeObserver.unobserve(target);
+        void loaders.get(target)?.(null);
+        loaders.delete(target);
+      }
+    });
+    const request = (person_id, enabled) => parent.crmDetailMessage({
+      type:"DB_CONTACT_CAMPAIGN_EXCLUSION", payload:{person_id, enabled},
+    });
+    for (const [index, person] of rows.entries()) {
+      const id = person.person_id;
+      if (!id) continue;
+      const wrap = document.createElement("div");
+      wrap.className = "person-list-outreach";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = true;
+      button.setAttribute("role", "switch");
+      button.setAttribute("aria-label", "Automatic outreach for " + (person.name || "this person"));
+      button.setAttribute("aria-checked", "false");
+      const icon = document.createElement("span");
+      icon.className = "outreach-switch-icon";
+      icon.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.textContent = "Checking automatic outreach…";
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      button.append(icon, label);
+      wrap.append(button, status);
+      body.rows[index].cells[0].append(wrap);
+
+      let enabled = null;
+      async function load(next) {
+        if (!button.isConnected) return;
+        button.disabled = true;
+        status.textContent = next === null ? "" : "Saving…";
+        let operation;
+        try {
+          const write = pending.get(id);
+          if (write) await write.catch(() => {});
+          if (!button.isConnected) return;
+          operation = request(id, next);
+          if (next !== null) pending.set(id, operation);
+          const {exclusion} = await operation;
+          if (!button.isConnected) return;
+          if (exclusion?.person_id !== id || typeof exclusion.enabled !== "boolean") throw new Error();
+          enabled = exclusion.enabled;
+          button.setAttribute("aria-checked", String(enabled));
+          label.textContent = enabled ? "Automatic outreach on" : "Automatic outreach off";
+          status.textContent = exclusion.locked ? (exclusion.reason || "Outreach blocked") : "";
+          button.disabled = Boolean(exclusion.locked);
+        } catch {
+          if (!button.isConnected) return;
+          enabled = null;
+          label.textContent = "Check automatic outreach";
+          status.textContent = "Could not confirm the setting.";
+          button.disabled = false;
+        } finally {
+          if (operation && pending.get(id) === operation) pending.delete(id);
+        }
+      }
+      button.onclick = () => load(enabled === null ? null : !enabled);
+      loaders.set(button, load);
+      observer.observe(button);
+    }
+  };
+}
+
 window.addEventListener("load",async ()=>{
   if (window === parent) { location.replace("./"); return; }
   try {
@@ -49,7 +125,7 @@ window.addEventListener("load",async ()=>{
     if (params.get("tab")==="persons-list") {
       const manual = document.getElementById("addManualPerson");
       const actions = document.createElement("div");
-      actions.className = "person-add-actions";
+      actions.className = "person-add-actions record-add-actions";
       const linkedin = document.createElement("button");
       linkedin.type = "button";
       linkedin.textContent = "Add LinkedIn profile";
@@ -58,6 +134,7 @@ window.addEventListener("load",async ()=>{
       actions.append(manual, linkedin);
       sizeMobilePersonFrame(params.has("outer") ? Number(params.get("outer")) : null);
       await globalThis.overviewPreferencesReady;
+      personsListUi.setRowDecorator(personOutreachControls());
       personsListUi.restore(params);
       setActiveTab("overview",{userInitiated:true});
       if (!document.documentElement.hasAttribute("data-page-scroll") && params.has("outer")) parent.scrollTo(0,Number(params.get("outer")) || 0);
@@ -92,6 +169,16 @@ window.addEventListener("load",async ()=>{
       }
       setDetailInnerTab("notes");
       if (params.get("addNote")==="1") PopupNotesController.startNewNote();
+      if (!row.company_id) {
+        const addCompany = document.createElement("button");
+        addCompany.type = "button";
+        addCompany.className = "btn-small-secondary";
+        addCompany.textContent = "Add company by LinkedIn link";
+        addCompany.onclick = () => {
+          parent.location.hash = "#capture?" + new URLSearchParams({person:row.id, back:parent.location.hash});
+        };
+        document.getElementById("companySuggestionWarning").after(addCompany);
+      }
     }
     for(const input of document.querySelectorAll('input[placeholder*="Search" i],#todoNotesSearch,#todoDealsSearch')) {
       if(input.parentElement.querySelector('[aria-label="Clear search"]')) continue;

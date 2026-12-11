@@ -12,4 +12,6 @@ After the capture form is deployed on crm.lef.tec.br, set this up once on your i
 
 In LinkedIn, open a person’s profile and tap **More → Share via… → Add to LEF CRM**. Sign in if prompted. A single matching CRM profile opens directly. For a new contact, LEF automatically searches Lusha with the shared LinkedIn URL, saves the matched name and opens the contact. If the key is missing, the search finds no match, or a request fails, LEF opens the manual form. Configure your Lusha API key in the web CRM first. Search may use a credit. **Save without lookup** saves the displayed name, initially the LinkedIn username. To add an email or phone later, use **Lusha** on the saved contact.
 
-On Android, or when the shared link is a shortened redirect, copy the full LinkedIn profile URL containing `/in/`. Open **Persons → Add LinkedIn profile** in the web CRM, paste the link and tap **Continue**.
+The same shortcut also accepts LinkedIn company and school pages. If the page is already in CRM, its company details open. For a new company, enter its name and tap **Save company**.
+
+To paste a link directly, open **Add LinkedIn profile** from **Persons** or **Companies** and tap **Continue** after pasting. To enter a company name without a link, use **Companies → Add company**. To create a company for a person without one, open the person's details and tap **Add company by LinkedIn link**. After saving or selecting the company, the CRM links it to the person and opens their record.

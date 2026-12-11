@@ -40,7 +40,7 @@
         "https://br.linkedin.com/company/*",
         "https://br.linkedin.com/school/*"
       ],
-      "js": ["src/content/content.js"],
+      "js": ["src/content/linkedin-recipient.js", "src/content/content.js"],
       "run_at": "document_idle"
     },
     {

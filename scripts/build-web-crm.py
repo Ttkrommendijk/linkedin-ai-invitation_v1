@@ -58,12 +58,13 @@ def update_links(name, children):
         content = content.replace(child, fingerprint(child))
     path.write_text(content, encoding="utf-8")
 
-mobile_fields = (source / "mobile-fields.css").read_text(encoding="utf-8")
+shared_styles = [(source / name).read_text(encoding="utf-8") for name in ["mobile-fields.css", "record-actions.css"]]
 with (output / "crm.css").open("a", encoding="utf-8") as css:
     css.write((root / "src/shared/whatsapp-composer.css").read_text(encoding="utf-8"))
 for name in ["crm.css", "detail.css"]:
     with (output / name).open("a", encoding="utf-8") as css:
-        css.write("\n" + mobile_fields)
+        for stylesheet in shared_styles:
+            css.write("\n" + stylesheet)
 
 update_links("detail.html", ["detail.js", "detail.css"])
 update_links("crm.js", ["detail.html"])

@@ -3,6 +3,7 @@ const personsListUi = (() => {
   const byId = id => document.getElementById(id);
   const filters = {campaign:"filterCampaign",archived:"overviewArchivedFilter",status:"overviewStatusFilter",accepted:"filterAccepted",company_city:"overviewCompanyCityFilter"};
   let pills, sort, direction, lastScroll;
+  let decorateRows;
   function scrollPosition() {
     return [byId("innerContentContainer").scrollTop,byId("overviewTbody").closest(".overview-grid-wrap").scrollTop];
   }
@@ -66,7 +67,8 @@ const personsListUi = (() => {
       pill.onclick=()=>{field.value="";field.dispatchEvent(new Event(field.tagName==="SELECT"?"change":"input",{bubbles:true}));};
       pills.append(pill);
     }
-    for (const [i,tr] of [...byId("overviewTbody").rows].entries()) {
+    const body = byId("overviewTbody");
+    for (const [i,tr] of [...body.rows].entries()) {
       if (!rows[i]) continue;
       const labels=["Contact","Person","Company","Company city","Role","Status","Most relevant date","Tags","Next reminder"];
       [...tr.cells].forEach((cell,j)=>cell.dataset.label=labels[j]);
@@ -78,6 +80,7 @@ const personsListUi = (() => {
         tr.cells[1].append(info);
       }
     }
+    decorateRows?.(body, rows);
     requestAnimationFrame(restoreScroll);
   }
   function open(row,addNote) {
@@ -118,5 +121,5 @@ const personsListUi = (() => {
     Object.assign(personGridState,{page:overviewPage,pageSize:overviewPageSize,sortField:overviewSortField,sortDir:overviewSortDir,search:overviewSearch,filters:{...overviewFilters}});
     lastScroll=(params.get("scroll")||"0,0").split(",").map(Number);
   }
-  return {refresh,open,restore};
+  return {refresh,open,restore,setRowDecorator:callback => { decorateRows = callback; }};
 })();

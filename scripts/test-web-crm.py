@@ -5,6 +5,7 @@ import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -15,6 +16,7 @@ person = {"id": "00000000-0000-4000-8000-000000000001", "name": "Ana Silva", "fu
           "company_id": "c1", "email": "ana@example.test", "phone": "+5511999991111", "headline": "Director"}
 history, memberships = [], []
 manual_requests = []
+scheduled_messages = []
 exclusions = {}
 prompts = []
 campaigns = [{"campaign_id": "a1", "campaign_name": "November"}, {"campaign_id": "a3", "campaign_name": "Partners"}]
@@ -22,11 +24,17 @@ campaigns = [{"campaign_id": "a1", "campaign_name": "November"}, {"campaign_id":
 person["person_id"] = person["id"]
 manual_person = {}
 overview_people = [person]
+captured_companies = {}
+captured_deals = []
+additional_companies = []
+unlinked_person = {"id": "00000000-0000-4000-8000-000000000003", "full_name": "Rita Fixture", "company_id": None}
+linked_company_url = "https://www.linkedin.com/company/fixture-company/"
 
 def mock(route):
     req = route.request.post_data_json
     table = req.get("resource")
     data = {"userId": "00000000-0000-4000-8000-000000000002"}
+    content_range = "0-0/1"
     if req.get("action") == "lookup-profile":
         data = {"matches":[person] if req["url"] == person["url"] else []}
     elif req.get("action") == "capture-profile":
@@ -34,16 +42,34 @@ def mock(route):
         assert req["name"] == expected[req["url"]] and req["confirmed"] is True
         assert set(req) == {"action","url","name","confirmed"}
         data = {"created":True}
+    elif req.get("action") == "lookup-company-profile":
+        data = {"company": captured_companies.get(req["url"])}
+    elif req.get("action") in ("capture-company-profile", "create-company"):
+        assert req["confirmed"] is True
+        key = req.get("url") or req["name"]
+        created = key not in captured_companies
+        if created:
+            assert req["name"] == ("Fixture Company" if req.get("url") else "Manual Company")
+            captured_companies[key] = {"company_id": f"fixture-{len(captured_companies)}",
+                                       "company_name": req["name"], "linkedin_id": req.get("url")}
+        saved = captured_companies[key]
+        if req.get("personId"):
+            assert req["personId"] == unlinked_person["id"]
+            unlinked_person.update(company_id=saved["company_id"], company=saved["company_name"])
+        data = {"company": saved, "created": created}
     elif req.get("action") == "manual-whatsapp":
         job = req["request"]
         if job.get("action") == "senders":
             data = {"company":"+5511000000001","personal":{"phone":"+5511000000002","online":True}}
+        elif job.get("action") == "person-history":
+            data = {"messages":scheduled_messages}
         elif job.get("action") == "list-communications":
             data = {"messages":[{"full_name":"Ana Silva","company":"Studio Ara","channel":"whatsapp","body":"Scheduled fixture","scheduled_at":"2031-07-01T12:00:00Z"},
                                 {"full_name":"Ana Silva","company":"Studio Ara","channel":"email","campaign":"HDI","subject":"Campaign subject","body":"Campaign fixture","preview":True,"scheduled_at":"2031-07-01T13:00:00Z"}]}
         elif job.get("scheduledAt"):
             assert job["confirmed"] and job["body"]=="Scheduled fixture"
             assert job["sender"]=="company" and job["senderPhone"]=="+5511000000001"
+            scheduled_messages.append({"id":job["id"],"state":"scheduled","body":job["body"],"scheduled_at":job["scheduledAt"],"sent":None})
             data = {"state":"scheduled","scheduledAt":job["scheduledAt"]}
         else:
             assert job["person"] == person["id"] and job["phone"] == "+5511999991111"
@@ -93,6 +119,17 @@ def mock(route):
         data = {"id":manual_person["id"]}
     elif table == "linkedin_invitations" and manual_person and manual_person["id"] in req.get("query",""):
         data = [manual_person]
+    elif table == "linkedin_invitations" and unlinked_person["id"] in req.get("query",""):
+        data = [unlinked_person]
+    elif table == "company" and any(row["company_id"] in req.get("query","") for row in captured_companies.values()):
+        data = [row for row in captured_companies.values() if row["company_id"] in req["query"]]
+    elif table == "deal" and req.get("method") == "POST":
+        body = req["body"]
+        assert body["company_id"] == unlinked_person["company_id"]
+        data = [dict(body, deal_id="fixture-deal")]
+        captured_deals.extend(data)
+    elif table == "deal":
+        data = [row for row in captured_deals if row["company_id"] in req.get("query","")]
     elif table == "rpc/crm_person_journeys":
         data = {"subject":"Preview subject","body":"Campaign fixture body"} if req["body"].get("p_touch") else [
             {"name":"HDI preview","state":"active","active":True,"authorized":False,"touch":"fixture",
@@ -119,12 +156,26 @@ def mock(route):
         elif table == "person_campaign":
             memberships.append(row)
             data = []
+    elif table == "vw_company_reminder_overview":
+        query = parse_qs(req["query"])
+        rows = [dict(company, archived=0, campaigns="November"),
+                {"company_id":"c2", "company_name":"Archived Studio", "archived":1, "campaigns":"Partners"},
+                *additional_companies]
+        archived = query.get("archived", [""])[0]
+        tag = query.get("campaigns", [""])[0].removeprefix("ilike.").strip("*")
+        search = query.get("or", [""])[0]
+        term = search.split("*")[1].casefold() if search else ""
+        matching = [row for row in rows if (not archived or archived == f"eq.{row['archived']}")
+                    and tag in row["campaigns"] and term in row["company_name"].casefold()]
+        offset, limit = int(query["offset"][0]), int(query["limit"][0])
+        data = matching[offset:offset+limit]
+        content_range = f"{offset}-{offset+len(data)-1}/{len(matching)}" if data else f"*/{len(matching)}"
     elif table:
-        data = {"vw_company_reminder_overview": [company], "vw_linkedin_persons_city_overview": overview_people,
+        data = {"vw_linkedin_persons_city_overview": overview_people,
                 "company": [company], "linkedin_invitations": [person], "campaign": campaigns,
                 "prompt": prompts, "deal": [], "vw_deals_overview": [], "crm_reminders": [], "person_campaign": [{"campaign_id":m["campaign_id"],"campaign":campaigns[0]} for m in memberships], "notes_with_reminders_view": history}[table]
     route.fulfill(status=200, content_type="application/json", body=json.dumps(data),
-                  headers={"Content-Range": "0-0/1"})
+                  headers={"Content-Range": content_range})
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(root / "build/web-crm")))
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -169,6 +220,111 @@ with sync_playwright() as pw:
         page.unroute("**/api.php", capture_failure)
         page.goto(url + "#companies")
         page.get_by_role("heading",name="Companies").wait_for()
+    page.get_by_role("button", name="Add company", exact=True).click()
+    page.get_by_label("Company name").fill("Manual Company")
+    page.get_by_role("button", name="Save company").click()
+    page.get_by_text("Company saved.", exact=True).wait_for()
+    assert captured_companies["Manual Company"]["company_id"] in page.url
+    page.goto(url + "#persons")
+    capture_frame = page.frame_locator("iframe")
+    capture_frame.get_by_role("button", name="Add LinkedIn profile", exact=True).click()
+    page.get_by_label("LinkedIn profile link").fill("https://br.linkedin.com/company/fixture-company/about/?trk=share")
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_label("Company name").fill("Fixture Company")
+    page.get_by_role("button", name="Save company").click()
+    page.get_by_text("Company saved.", exact=True).wait_for()
+    linked_company = captured_companies[linked_company_url]
+    assert linked_company["company_id"] in page.url
+    page.goto(url + "#companies")
+    company_actions = page.locator(".record-add-actions")
+    company_actions.get_by_role("button", name="Add company", exact=True).wait_for()
+    assert company_actions.get_by_role("button").all_text_contents() == ["Add company", "Add LinkedIn profile"]
+    company_actions.get_by_role("button", name="Add LinkedIn profile", exact=True).click()
+    page.get_by_label("LinkedIn profile link").fill(linked_company_url)
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_role("heading", name="Company details").wait_for()
+    assert linked_company["company_id"] in page.url
+    page.goto(url + "#persons?id=" + unlinked_person["id"])
+    capture_frame.get_by_role("button", name="Add company by LinkedIn link").click()
+    page.get_by_label("LinkedIn company link").fill(linked_company_url)
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_role("button", name="Link company", exact=True).click()
+    page.get_by_text("Company linked to person.", exact=True).wait_for()
+    assert unlinked_person["company_id"] == linked_company["company_id"]
+    capture_frame.get_by_role("button", name="Deals", exact=True).click()
+    capture_frame.locator("#dealsList").get_by_text("No deals found.", exact=True).wait_for()
+    capture_frame.locator("#addDealBtn").click()
+    capture_frame.get_by_placeholder("Deal title").fill("Fixture Deal")
+    capture_frame.locator(".deal-phase-input").select_option("identification")
+    capture_frame.get_by_role("button", name="Save deal", exact=True).click()
+    capture_frame.get_by_text("Fixture Deal", exact=True).wait_for()
+    page.set_viewport_size({"width":390, "height":844})
+    page.goto(url + "#companies?page=2")
+    search = page.get_by_role("searchbox", name="Search", exact=True)
+    search.wait_for()
+    filters_toggle = page.get_by_role("button", name="Filters", exact=True)
+    archived_filter = page.get_by_label("Archived", exact=True)
+    assert filters_toggle.get_attribute("aria-expanded") == "false"
+    assert not archived_filter.is_visible()
+    assert search.bounding_box()["y"] < filters_toggle.bounding_box()["y"]
+    filters_toggle.click()
+    archived_filter.wait_for()
+    assert archived_filter.input_value() == "0"
+    assert not page.get_by_role("link", name="Archived Studio").is_visible()
+    archived_filter.select_option("")
+    page.get_by_role("link", name="Archived Studio").wait_for()
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["page"] == ["1"]
+    tag_filter = page.get_by_label("Tag", exact=True)
+    tag_filter.select_option("Partners")
+    page.get_by_role("link", name="Studio Ara").wait_for(state="hidden")
+    archived_filter.select_option("1")
+    page.locator(".company-list").get_by_role("link", name="Archived Studio").wait_for()
+    search.fill("No match")
+    page.get_by_text("No matching records.").wait_for()
+    assert search.evaluate("element => document.activeElement === element")
+    page.get_by_role("button", name="Clear search").click()
+    page.get_by_role("link", name="Archived Studio").wait_for()
+    assert tag_filter.input_value() == "Partners" and archived_filter.input_value() == "1"
+    sort = page.get_by_label("Sort companies by")
+    sort.select_option("sector")
+    page.wait_for_function("() => location.hash.includes('sort=sector')")
+    direction = page.get_by_role("button", name="Reverse sort direction")
+    direction.click()
+    page.wait_for_function("() => location.hash.includes('dir=desc')")
+    page.locator('[aria-busy="true"]').wait_for(state="hidden")
+    page.get_by_role("link", name="Archived Studio").click()
+    page.get_by_role("link", name="← Back", exact=True).click()
+    page.get_by_role("link", name="Archived Studio").wait_for()
+    assert tag_filter.input_value() == "Partners" and archived_filter.input_value() == "1"
+    assert filters_toggle.get_attribute("aria-expanded") == "true" and sort.input_value() == "sector"
+    additional_companies.extend(
+        dict(company, company_id=f"extra-{i}", company_name=f"Extra {i}", archived=0, campaigns="")
+        for i in range(11)
+    )
+    page.goto(url + "#companies")
+    page.get_by_label("Companies per page").select_option("10")
+    page.get_by_text("1–10 of 12").wait_for()
+    assert page.get_by_role("button", name="Prev", exact=True).is_disabled()
+    page.get_by_role("button", name="Next", exact=True).click()
+    page.get_by_text("11–12 of 12").wait_for()
+    assert page.get_by_role("button", name="Next", exact=True).is_disabled()
+    additional_companies.clear()
+    page.goto(url + "#persons")
+    person_list = page.frame_locator(".extension-screen")
+    outreach = person_list.get_by_role("switch", name="Automatic outreach for Ana Silva")
+    person_list.get_by_text("Automatic outreach on", exact=True).wait_for()
+    assert outreach.get_attribute("aria-checked") == "true"
+    outreach.click()
+    person_list.get_by_text("Automatic outreach off", exact=True).wait_for()
+    assert exclusions[person["id"]] is True
+    page.reload()
+    person_list.get_by_text("Automatic outreach off", exact=True).wait_for()
+    assert outreach.get_attribute("aria-checked") == "false"
+    person_list.locator(".overview-person-name-clickable").click()
+    person_list.get_by_text("Automatic outreach off", exact=True).wait_for()
+    person_list.get_by_role("switch", name="Automatic outreach", exact=True).click()
+    person_list.get_by_text("Automatic outreach on", exact=True).wait_for()
+    assert exclusions[person["id"]] is False
     for width in [320, 390, 700, 701, 1100]:
         overview_people = [dict(person, name=f"Person {i+1}", company=f"Company {i+1}") for i in range(25)]
         page.set_viewport_size({"width": width, "height": 850})
@@ -178,6 +334,15 @@ with sync_playwright() as pw:
                 row=page.frame_locator(".extension-screen").locator("#overviewTbody tr").first
                 row.wait_for(timeout=6000)
                 assert row.evaluate("e => getComputedStyle(e).display === (innerWidth <= 700 ? 'flex' : 'table-row')")
+                if width == 390:
+                    toolbar = page.frame_locator(".extension-screen").locator(".persons-toolbar")
+                    assert toolbar.evaluate("""bar => {
+                        const centers = [...bar.querySelectorAll(':scope > button, :scope > select')].map(control => {
+                            const {top, height} = control.getBoundingClientRect();
+                            return top + height / 2;
+                        });
+                        return centers.length === 3 && Math.max(...centers) - Math.min(...centers) < 1;
+                    }""")
                 assert row.evaluate("""row => [...row.parentElement.rows].every((card, i) => {
                     const rect = card.getBoundingClientRect();
                     return [1,2].every(col => {
@@ -191,7 +356,8 @@ with sync_playwright() as pw:
                 }) && row.parentElement.rows.length === 25"""), "Person and company text must fit inside every card"
             else:
                 page.wait_for_selector("tbody tr")
-                assert page.locator("tbody tr").first.evaluate("(e)=>getComputedStyle(e).display") == ("block" if width <= 700 else "table-row")
+                mobile_row = "flex" if tab == "companies" else "block"
+                assert page.locator("tbody tr").first.evaluate("(e)=>getComputedStyle(e).display") == (mobile_row if width <= 700 else "table-row")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     overview_people = [person]
     page.set_viewport_size({"width": 320, "height": 760})
@@ -234,9 +400,20 @@ with sync_playwright() as pw:
     page.mouse.wheel(0,180)
     page.wait_for_function("() => scrollY > 0 && document.querySelector('iframe').contentDocument.getElementById('innerContentContainer').scrollTop === 0")
     frame.get_by_role("button",name="Open WhatsApp chat",exact=True).click()
-    composer = frame.get_by_role("dialog",name="WhatsApp message")
+    composer = page.get_by_role("dialog",name="WhatsApp message")
+    composer.get_by_text("No scheduled messages for this person.", exact=True).wait_for()
+    assert composer.locator("section").evaluate("e => e.getBoundingClientRect().bottom <= e.closest(\'dialog\').querySelector(\'textarea\').getBoundingClientRect().top")
     composer.get_by_label("Message",exact=True).fill("Olá & hello")
     assert composer.get_by_role("link",name="Open WhatsApp").get_attribute("href") == "https://wa.me/5511999991111?text=Ol%C3%A1+%26+hello"
+    for width in [320, 390]:
+        page.set_viewport_size({"width":width,"height":520})
+        assert composer.locator(".whatsapp-actions").evaluate("""row => {
+          const [cancel, open, send] = Array.from(row.children, el => el.getBoundingClientRect());
+          const bounds = row.getBoundingClientRect();
+          return Math.abs(cancel.left - bounds.left) < 1 && open.left > cancel.right &&
+            open.left - cancel.right < 10 && send.left > open.right && Math.abs(send.right - bounds.right) < 1 &&
+            Math.abs(send.top - open.top) < 1 && Math.abs(cancel.top - open.top) < 1;
+        }""")
     composer.get_by_role("button",name="Send",exact=True).click()
     composer.get_by_text("Sent. Saved in contact notes.",exact=True).wait_for(timeout=8000)
     composer.get_by_role("button",name="Close").click()
@@ -244,9 +421,40 @@ with sync_playwright() as pw:
     composer.get_by_label("Message",exact=True).fill("Scheduled fixture")
     composer.get_by_label("Enviar de").select_option("company")
     composer.locator('input[type=datetime-local]').fill("2031-07-01T09:00")
-    composer.get_by_role("button",name="Programar",exact=True).click()
+    schedule = composer.get_by_role("button",name="Programar",exact=True)
+    for width in [320,390]:
+        page.set_viewport_size({"width":width,"height":520})
+        schedule.scroll_into_view_if_needed()
+        assert schedule.evaluate("""b => {
+          const r = b.getBoundingClientRect(), date = b.previousElementSibling.getBoundingClientRect();
+          return r.left > date.left && r.right <= date.right && date.right - r.right <= 3 &&
+            r.top >= date.top && r.bottom <= date.bottom && Math.abs((r.top+r.bottom)-(date.top+date.bottom)) < 2 &&
+            r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0;
+        }""")
+        schedule_action = composer.get_by_role("button",name="Schedule",exact=True)
+        assert schedule_action.is_visible() and schedule_action.is_enabled()
+    schedule_action.click()
     composer.get_by_text("Programada para",exact=False).wait_for()
+    scheduled_activity = composer.locator("article").filter(has_text="Scheduled fixture")
+    scheduled_activity.get_by_text("Planned",exact=True).wait_for()
+    for width in [320,390]:
+        page.set_viewport_size({"width":width,"height":520})
+        assert composer.evaluate("""d => {
+          const r = d.getBoundingClientRect();
+          d.scrollLeft = 150;
+          return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1
+            && d.scrollWidth <= d.clientWidth && d.scrollLeft === 0 && d.scrollHeight > d.clientHeight;
+        }""")
+
     composer.get_by_role("button",name="Close").click()
+    frame.get_by_role("button",name="Open WhatsApp chat",exact=True).click()
+    scheduled_activity.get_by_text("Planned",exact=True).wait_for()
+    composer.get_by_role("button",name="Cancel").click()
+    scheduled_messages[0].update(state="sent", sent="2031-07-01T12:04:12Z")
+    frame.get_by_role("button",name="Open WhatsApp chat",exact=True).click()
+    scheduled_activity.get_by_text("Sent",exact=True).wait_for()
+    assert scheduled_activity.locator("time").count()==2
+    composer.get_by_role("button",name="Cancel").click()
     frame.get_by_role("button",name="Filters",exact=True).click()
     frame.locator("#filterCampaign").select_option(label="November")
     frame.locator("#overviewStatusFilter").select_option("accepted")
@@ -293,7 +501,7 @@ with sync_playwright() as pw:
     frame.locator("#detailPhoneDisplay", has_text="+55 11 97482-8253").wait_for(timeout=5000)
     assert person["phone"] == "+55 11 97482-8253"
     frame.locator("#whatsappProfileBtn").click()
-    composer = frame.get_by_role("dialog",name="WhatsApp message")
+    composer = page.get_by_role("dialog",name="WhatsApp message")
     assert composer.get_by_role("link",name="Open WhatsApp").get_attribute("href").split("?")[0] == "https://wa.me/5511974828253"
     composer.get_by_role("button",name="Cancel").click()
     switch = frame.get_by_role("switch",name="Automatic outreach")

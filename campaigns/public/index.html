@@ -38,8 +38,8 @@
       <div id="outreach-area" hidden>
       <label>Campaign<select id="campaign"></select></label>
       <div role="tablist" aria-label="Campaign views">
-        <button type="button" role="tab" id="settings-tab" aria-controls="settings-panel" aria-selected="true">Campaign settings</button>
         <button type="button" role="tab" id="persons-tab" aria-controls="persons-panel" aria-selected="false" tabindex="-1">Pessoas</button>
+        <button type="button" role="tab" id="settings-tab" aria-controls="settings-panel" aria-selected="true">Campaign settings</button>
         <button type="button" role="tab" id="configuration-tab" aria-controls="configuration-panel" aria-selected="false" tabindex="-1">Configuration</button>
       </div>
       <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab">
@@ -53,23 +53,31 @@
           </select>
         </label>
         <label>Nome<input id="campaign-name" required maxlength="160"></label>
-        <label
-          >Objective, offer and tone<textarea
-            id="brief"
-            rows="3"
-            required
-            maxlength="4000"
-          ></textarea>
-        </label>
-        <label class="inline-check"><input type="checkbox" id="use-planner-prompts"> Use separate campaign prompts</label>
+        <details class="prompt-editor" open>
+          <summary>Objetivo, oferta e tom</summary>
+          <textarea aria-label="Objetivo, oferta e tom" id="brief" rows="8" required maxlength="4000"></textarea>
+        </details>
+        <label class="inline-check"><input type="checkbox" id="use-planner-prompts"> Personalizar instruções da campanha</label>
         <div id="planner-prompts" hidden>
-          <p>Leave a prompt blank to use the campaign's default guidance.</p>
-          <label>Next-action strategy<textarea id="strategy-prompt" rows="3" maxlength="4000"></textarea></label>
-          <label>Email objective and template guidance<textarea id="email-prompt" rows="3" maxlength="4000"></textarea></label>
-          <label>WhatsApp objective and message guidance<textarea id="whatsapp-prompt" rows="3" maxlength="4000"></textarea></label>
+          <p>Deixe o campo em branco para usar a orientação padrão.</p>
+          <details class="prompt-editor">
+            <summary>Estratégia da próxima ação</summary>
+            <textarea aria-label="Estratégia da próxima ação" id="strategy-prompt" rows="8" maxlength="4000"></textarea>
+          </details>
+          <details class="prompt-editor">
+            <summary>E-mail</summary>
+            <textarea aria-label="E-mail" id="email-prompt" rows="8" maxlength="4000"></textarea>
+          </details>
+          <details class="prompt-editor">
+            <summary>WhatsApp</summary>
+            <textarea aria-label="WhatsApp" id="whatsapp-prompt" rows="8" maxlength="4000"></textarea>
+          </details>
           <label class="inline-check"><input type="checkbox" id="linkedin-dm-enabled"> Enable LinkedIn DMs</label>
-          <label>LinkedIn message guidance<textarea id="linkedin-dm-prompt" rows="3" maxlength="4000"></textarea></label>
-          <p>Let the planner propose first messages to existing connections. Approve each draft in Pessoas before sending.</p>
+          <details class="prompt-editor">
+            <summary>Mensagem do LinkedIn</summary>
+            <textarea aria-label="Mensagem do LinkedIn" id="linkedin-dm-prompt" rows="8" maxlength="4000"></textarea>
+          </details>
+          <p>Send scheduled first messages automatically to eligible existing connections when the campaign is live.</p>
         </div>
         <div class="pair">
           <label>Max emails per person<input id="email-max" type="number" min="0" max="20" required></label>
@@ -142,7 +150,6 @@
         <button>Buscar pessoas</button></form><div id="matches"></div></details>
         <details><summary>Filtrar e ordenar</summary>
         <div class="audience-controls">
-          <label><input type="checkbox" id="active-only" /> Apenas ativos</label>
           <label>Ordenar por
             <select id="audience-order">
               <option value="priority">Prioridade</option>
@@ -152,6 +159,10 @@
             </select>
           </label>
         </div></details></div>
+        <div class="audience-controls">
+          <label>Buscar na campanha<input type="search" id="member-search" placeholder="Nome ou empresa"></label>
+          <label><input type="checkbox" id="active-only" checked> Apenas ativos</label>
+        </div>
         <div id="audience"></div>
       </section>
       <form id="searchForm">
@@ -260,8 +271,6 @@
       <p id="message-meta"></p>
       <p id="message-reason" hidden></p>
       <p id="message-body"></p>
-      <button id="approve-linkedin-dm" type="button" hidden>Aprovar esta DM do LinkedIn</button>
-      <p id="message-approval-status" role="status"></p>
     </dialog>
     <p role="status" id="status"></p>
   </main>

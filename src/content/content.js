@@ -611,7 +611,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       const profile = extractProfile();
       if (msg.persistSnapshot !== false && profile.name) {
-        chrome.runtime.sendMessage({type:"SAVE_PROFILE_SNAPSHOT",payload:{profile}})
+        const snapshot = typeof verifiedLinkedInRecipientUrn === "function"
+          ? {...profile,linkedin_recipient_urn:verifiedLinkedInRecipientUrn()} : profile;
+        chrome.runtime.sendMessage({type:"SAVE_PROFILE_SNAPSHOT",payload:{profile:snapshot}})
           .then(result => { if (!result?.ok) console.warn("[LEF] Profile snapshot was not saved."); })
           .catch(() => console.warn("[LEF] Profile snapshot was not saved."));
       }

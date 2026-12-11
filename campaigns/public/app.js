@@ -3,24 +3,7 @@ import { setupAttribution } from "./attribution.js";
 const el = (id) => document.getElementById(id);
 const messageView = el("message-view");
 let messagePageY = 0;
-function openMessageView(approve) {
-  const approval = el("approve-linkedin-dm");
-  const status = el("message-approval-status");
-  status.textContent = "";
-  approval.hidden = !approve;
-  approval.disabled = false;
-  approval.onclick = approve ? async () => {
-    approval.disabled = true;
-    try {
-      await approve();
-      status.textContent = "DM aprovada para envio.";
-      approval.hidden = true;
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      approval.disabled = false;
-    }
-  } : null;
+function openMessageView() {
   messagePageY = window.scrollY;
   document.body.style.setProperty("--message-page-top", -messagePageY + "px");
   messageView.showModal();
@@ -55,7 +38,14 @@ for (const tab of tabs) {
     available[target].focus();
   };
 }
-async function api(name, data = {}, method = "POST") {
+let renewal;
+function restoreSession() {
+  renewal ??= api("session", {}, "POST", false).then(result => { token = result.token; })
+    .finally(() => { renewal = undefined; });
+  return renewal;
+}
+async function api(name, data = {}, method = "POST", retry = true) {
+  const sentToken = token;
   const r = await fetch("/api/" + name, {
     method,
     headers: {
@@ -65,7 +55,18 @@ async function api(name, data = {}, method = "POST") {
     ...(method === "GET" ? {} : { body: JSON.stringify(data) }),
   });
   const value = await r.json();
-  if (!r.ok) throw Error(value.error);
+  if (r.status === 401 && retry && sentToken && name !== "login") {
+    if (token === sentToken) await restoreSession();
+    return api(name,data,method,false);
+  }
+  if (!r.ok) {
+    if (r.status === 401 && name !== "login") {
+      token = "";
+      el("panel").hidden = el("logout").hidden = true;
+      el("login").hidden = false;
+    }
+    throw Object.assign(Error(value.error),{status:r.status});
+  }
   return value;
 }
 function run(fn) {
@@ -91,6 +92,7 @@ function button(text, fn) {
   return n;
 }
 async function refresh(preferred) {
+  const initial = !state;
   const selected = preferred ?? el("campaign").value;
   state = await api("status");
   el("mode").textContent = state.live
@@ -101,9 +103,14 @@ async function refresh(preferred) {
   );
   if (state.campaigns.some((c) => c.campaign_id === selected))
     el("campaign").value = selected;
+  else if (initial && state.campaigns.some(c => c.active)) el("campaign").value = state.campaigns.find(c => c.active).campaign_id;
   el("audience-tag").replaceChildren(new Option("Todas",""), ...state.tags.map(t=>new Option(t.campaign_name,t.campaign_id)));
   renderPacing();
   render();
+  if (initial) selectCampaignTab();
+}
+function selectCampaignTab() {
+  selectTab(el(campaign()?.active ? "persons-tab" : "settings-tab"));
 }
 const campaign = () =>
   state.campaigns.find((c) => c.campaign_id === el("campaign").value);
@@ -179,7 +186,7 @@ function renderNextMessages(c, members, preview) {
     if (c.active && enabled && open) {
       if (open.delivery === "dispatching") status = "Em envio";
       else if (preview) status = "Prévia · " + campaignDate(open.scheduled);
-      else if (channel === "linkedin_dm") status = (open.linkedin_approved ? "Aprovada · a partir de " : "Aguardando aprovação · a partir de ") + campaignDate(open.scheduled);
+
       else status = "A partir de " + campaignDate(open.scheduled);
       status = [open.full_name, status].filter(Boolean).join(" · ");
     } else if (c.active && enabled) {
@@ -190,6 +197,9 @@ function renderNextMessages(c, members, preview) {
     row.append(node("dt", title), node("dd", status));
     slots.append(row);
   }
+}
+function searchText(text) {
+  return (text || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 function renderAudience(c) {
   const audience = el("audience");
@@ -221,8 +231,12 @@ function renderAudience(c) {
     list.append(entries);
     summary.append(list);
   }
-  const visible = el("active-only").checked ? activeMembers : members;
-  if (!visible.length) audience.append(node("p", "Nenhum contato ativo nesta campanha."));
+  const terms = searchText(el("member-search").value).trim().split(/\s+/).filter(Boolean);
+  const visible = (el("active-only").checked ? activeMembers : members).filter(member => {
+    const text = searchText([member.full_name,member.company].join(" "));
+    return terms.every(term => text.includes(term));
+  });
+  if (!visible.length) audience.append(node("p", terms.length ? "Nenhuma pessoa corresponde à busca nos filtros atuais." : "Nenhum contato ativo nesta campanha."));
   sortAudience(visible, el("audience-order").value);
   for (const m of visible) {
     const a = node("article");
@@ -369,19 +383,6 @@ function renderAudience(c) {
       if (!m.exclusion && m.reason && m.reason !== "Last message sent") a.append(node("p", m.reason));
     }
     const details = a;
-    if (m.channel === "linkedin_dm" && hasDraft(m) && !preview && c.active && state.pacing.linkedin_dm > 0 && !m.linkedin_approved) {
-      details.append(button("Revisar DM do LinkedIn", () => {
-        el("message-title").textContent = "DM do LinkedIn";
-        el("message-meta").textContent = [m.full_name,m.linkedin_recipient,date(m.scheduled)].filter(Boolean).join(" · ");
-        el("message-reason").textContent = m.decision || "";
-        el("message-reason").hidden = !m.decision;
-        el("message-body").textContent = m.body;
-        openMessageView(async () => {
-          await api("linkedin-dm/approve",{id:m.touch_id,url:m.linkedin_recipient,body:m.body});
-          await refresh(c.id);
-        });
-      }));
-    }
     if (!m.exclusion && c.planner_prompts) {
       const previewAction = button("Prévia da próxima ação", async () => {
         previewAction.disabled = true;
@@ -398,7 +399,34 @@ function renderAudience(c) {
           previewAction.disabled = false;
         }
       });
-      details.append(previewAction);
+      const planButton = button("Simular plano por canal", async () => {
+        planButton.disabled = true;
+        try {
+          const plan = await api("preview",{journey:c.id,person:m.person,mode:"channels"});
+          if (campaign()?.id !== c.id || !planButton.isConnected) return;
+          const labels = {email:"E-mail",whatsapp:"WhatsApp",linkedin_dm:"LinkedIn DM"};
+          const actions = {schedule:"Agendar",keep:"Manter agendamento",skip:"Pular"};
+          const when = timing => {
+            if (!timing) return "";
+            const anchor = timing.after === "now" ? "a partir desta revisão" : "após o envio de " + labels[timing.after];
+            const n = timing.minutes;
+            const delay = n % 1440 === 0 && n ? n / 1440 + " d" : n % 60 === 0 && n ? n / 60 + " h" : n + " min";
+            return n ? delay + " " + anchor : anchor;
+          };
+          el("message-title").textContent = "Simulação do plano por canal";
+          el("message-meta").textContent = m.full_name;
+          el("message-reason").textContent = plan.reason;
+          el("message-reason").hidden = false;
+          el("message-body").textContent = [...Object.entries(labels).map(([key,label]) => {
+            const entry = plan.channels[key];
+            return [label,actions[entry.action],when(entry.timing),entry.reason].filter(Boolean).join(" · ");
+          }), "Próxima revisão · " + (when(plan.nextReview) || "Sem agendamento")].join("\n\n");
+          openMessageView();
+        } finally {
+          planButton.disabled = false;
+        }
+      });
+      details.append(previewAction,planButton);
     }
     if (m.state === "review" && !reply && !m.exclusion) {
       details.append(button("Retomar contato automático", async () => {
@@ -437,7 +465,7 @@ function renderAudience(c) {
     el("audience").append(a);
   }
 }
-el("audience-order").onchange = el("active-only").onchange = () => {
+el("member-search").oninput = el("audience-order").onchange = el("active-only").onchange = () => {
   const selected = campaign();
   if (selected) renderAudience(selected);
 };
@@ -505,16 +533,24 @@ el("login").onsubmit = run(async () => {
   const form = el("login");
   token = (await api("login", Object.fromEntries(new FormData(form)))).token;
   form.reset();
-  form.hidden = true;
+  await enterDashboard();
+});
+async function enterDashboard() {
+  el("login").hidden = true;
   el("panel").hidden = false;
   el("logout").hidden = false;
   await showArea();
+}
+el("logout").onclick = run(async () => {
+  if (renewal) await renewal.catch(() => {});
+  await api("session/logout",{},"POST",false);
+  location.reload();
 });
-el("logout").onclick = () => location.reload();
-el("campaign").onchange = render;
+el("campaign").onchange = () => { render(); selectCampaignTab(); };
 el("use-planner-prompts").onchange = () => {
   el("planner-prompts").hidden = !el("use-planner-prompts").checked;
 };
+el("brief").addEventListener("invalid", () => { el("brief").closest("details").open = true; });
 el("setup").onsubmit = run(async () => {
   const c = campaign();
   const emailMax = Number(el("email-max").value), whatsappMax = Number(el("whatsapp-max").value);
@@ -537,6 +573,7 @@ async function activate(active, preview) {
   if (active && !preview && !confirm("Authorize unattended delivery to eligible campaign members under these settings?")) return;
   await api("active", { journey:c.id, active, preview, revision:c.planner_revision });
   await refresh();
+  if (active) selectTab(el("persons-tab"));
 }
 el("active").onclick = run(() => activate(!campaign().active, !state.live));
 el("preview-active").onclick = run(() => activate(true, true));
@@ -609,4 +646,10 @@ el("enrollment").onsubmit = run(async () => {
     row.append(p.status==="available" ? button("Adicionar",()=>add(p.id)) : node("small",labels[p.status]));
     box.append(row);
   }
+});
+
+el("login").hidden = true;
+restoreSession().then(enterDashboard).catch(error => {
+  if (!token) el("login").hidden = false;
+  if (error.status !== 401) el("status").textContent = error.message;
 });

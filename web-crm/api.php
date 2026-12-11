@@ -47,6 +47,15 @@ function authenticate(string $grant, array $credentials): void {
     $_SESSION['refresh'] = $data['refresh_token'];
     $_SESSION['expires'] = time() + $data['expires_in'];
 }
+function crmTool(string $name, array $args, string $token): ?array {
+    [$status, $raw] = upstream('/functions/v1/lef-crm-mcp', 'POST', [
+        'jsonrpc' => '2.0', 'id' => bin2hex(random_bytes(12)), 'method' => 'tools/call',
+        'params' => ['name' => $name, 'arguments' => $args],
+    ], $token);
+    $result = json_decode($raw, true)['result'] ?? [];
+    $data = json_decode($result['content'][0]['text'] ?? '', true);
+    return $status === 200 && empty($result['isError']) && is_array($data) ? $data : null;
+}
 $input = json_decode(file_get_contents('php://input'), true);
 if (!is_array($input)) finish(400, ['error' => 'Invalid request.']);
 $action = $input['action'] ?? '';
@@ -116,19 +125,96 @@ if ($action === 'lookup-profile' || $action === 'capture-profile') {
     if (($input['confirmed'] ?? false) !== true || !is_string($name) || trim($name) === '') {
         finish(400, ['error' => 'Confirm the name before saving.']);
     }
-    [$status, $raw] = upstream('/functions/v1/lef-crm-mcp', 'POST', [
-        'jsonrpc' => '2.0', 'id' => bin2hex(random_bytes(12)), 'method' => 'tools/call',
-        'params' => ['name' => 'create_contact', 'arguments' => [
-            'linkedin_url' => $url, 'full_name' => trim($name), 'confirmed' => true
-        ]]
-    ], $token);
-    $result = json_decode($raw, true)['result'] ?? [];
-    $data = json_decode($result['content'][0]['text'] ?? '', true);
-    if ($status === 200 && empty($result['isError'])) {
-        if (!empty($data['created']) && !empty($data['contact']['id'])) finish(200, ['created' => true]);
-        if (!empty($data['duplicate_candidates'])) finish(200, ['matches' => $data['duplicate_candidates']]);
-    }
+    $data = crmTool('create_contact', ['linkedin_url' => $url, 'full_name' => trim($name), 'confirmed' => true], $token);
+    if (!empty($data['created']) && !empty($data['contact']['id'])) finish(200, ['created' => true]);
+    if (!empty($data['duplicate_candidates'])) finish(200, ['matches' => $data['duplicate_candidates']]);
     finish(502, ['error' => 'Save could not be confirmed. Reopen this profile to check before retrying.']);
+}
+if ($action === 'create-company') {
+    $name = $input['name'] ?? '';
+    if (($input['confirmed'] ?? false) !== true || !is_string($name) || trim($name) === '' || strlen($name) > 2000) {
+        finish(400, ['error' => 'Confirm the company name before saving.']);
+    }
+    $token = $_SESSION['token'];
+    session_write_close();
+    $data = crmTool('create_company', ['name' => trim($name), 'confirmed' => true], $token);
+    if (empty($data['company']['company_id'])) finish(502, ['error' => 'Could not confirm the company save.']);
+    finish(200, ['company' => $data['company'], 'created' => $data['created'] ?? false]);
+}
+function findCompanyProfile(string $url, string $token): ?array {
+    $variants = [];
+    foreach (['www.linkedin.com', 'br.linkedin.com', 'linkedin.com'] as $host) {
+        $profile = str_replace('www.linkedin.com', $host, $url);
+        $variants[] = $profile;
+        $variants[] = rtrim($profile, '/');
+    }
+    $query = http_build_query([
+        'select' => 'company_id,company_name,linkedin_id,archived',
+        'linkedin_id' => 'in.('.implode(',', $variants).')',
+        'limit' => 2,
+    ]);
+    [$status, $raw] = upstream('/rest/v1/company?'.$query, 'GET', null, $token);
+    $rows = json_decode($raw, true);
+    if ($status !== 200 || !is_array($rows)) finish(502, ['error' => 'Could not check the company. Try again.']);
+    if (count($rows) > 1) finish(409, ['error' => 'Several companies use this LinkedIn link. Review them in Companies.']);
+    if (!empty($rows[0]['archived'])) finish(409, ['error' => 'This LinkedIn page belongs to an archived company.']);
+    return $rows[0] ?? null;
+}
+if ($action === 'lookup-company-profile' || $action === 'capture-company-profile') {
+    $url = $input['url'] ?? '';
+    if (!is_string($url) || strlen($url) > 500 ||
+        !preg_match('~^https://www\.linkedin\.com/(?:company|school)/(?:[a-zA-Z0-9_-]|%[a-fA-F0-9]{2})+/$~D', $url)) {
+        finish(400, ['error' => 'Enter a LinkedIn company or school URL.']);
+    }
+    $token = $_SESSION['token'];
+    session_write_close();
+    $company = findCompanyProfile($url, $token);
+    if ($action === 'lookup-company-profile') finish(200, ['company' => $company]);
+    if (($input['confirmed'] ?? false) !== true) finish(400, ['error' => 'Confirm before saving.']);
+
+    $personId = $input['personId'] ?? '';
+    if (!is_string($personId) || ($personId !== '' &&
+        !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD', $personId))) {
+        finish(400, ['error' => 'Select a valid person before linking a company.']);
+    }
+    $personCompanyId = null;
+    if ($personId !== '') {
+        $target = 'id=eq.'.$personId.'&uuid=eq.'.OWNER;
+        [$status, $raw] = upstream('/rest/v1/linkedin_invitations?'.$target.'&select=id,company_id', 'GET', null, $token);
+        $person = json_decode($raw, true)[0] ?? null;
+        if ($status !== 200) finish(502, ['error' => 'Could not check the person. Try again.']);
+        if (!$person) finish(404, ['error' => 'Person not found.']);
+        $personCompanyId = $person['company_id'];
+        if ($personCompanyId !== null && $personCompanyId !== ($company['company_id'] ?? null)) {
+            finish(409, ['error' => 'This person already has a linked company. Reopen the person to review it.']);
+        }
+    }
+
+    $created = false;
+    if (!$company) {
+        $name = $input['name'] ?? '';
+        if (!is_string($name) || trim($name) === '' || strlen($name) > 2000) {
+            finish(400, ['error' => 'Enter the company name.']);
+        }
+        [$status, $raw] = upstream('/rest/v1/company?on_conflict=linkedin_id', 'POST', [
+            'company_name' => trim($name), 'linkedin_id' => $url, 'archived' => false, 'owner_user_id' => OWNER,
+        ], $token, 'resolution=ignore-duplicates,return=representation');
+        if ($status !== 201) finish(502, ['error' => 'Could not save the company. Reopen its link before retrying.']);
+        $company = json_decode($raw, true)[0] ?? null;
+        $created = $company !== null;
+        $company ??= findCompanyProfile($url, $token);
+        if (!$company) finish(502, ['error' => 'Could not confirm the company save.']);
+    }
+    if ($personId !== '' && $personCompanyId === null) {
+        [$status, $raw] = upstream('/rest/v1/linkedin_invitations?'.$target.'&company_id=is.null&select=id,company_id', 'PATCH', [
+            'company_id' => $company['company_id'], 'company' => $company['company_name'],
+        ], $token, 'return=representation');
+        $updated = json_decode($raw, true)[0] ?? null;
+        if ($status !== 200 || ($updated['company_id'] ?? null) !== $company['company_id']) {
+            finish(409, ['error' => 'The company is saved. Reopen the person to check its company before retrying.']);
+        }
+    }
+    finish(200, ['company' => $company, 'created' => $created]);
 }
 if (in_array($action, ['lusha-settings', 'save-lusha-settings', 'migrate-lusha-settings', 'lusha-provider'], true)) {
     require_once __DIR__.'/lusha-storage.php';
@@ -157,13 +243,8 @@ if ($action === 'lusha-crm') {
     } else finish(400, ['error' => 'Unsupported contact operation.']);
     $token = $_SESSION['token'];
     session_write_close();
-    [$status, $raw] = upstream('/functions/v1/lef-crm-mcp', 'POST', [
-        'jsonrpc' => '2.0', 'id' => bin2hex(random_bytes(12)), 'method' => 'tools/call',
-        'params' => ['name' => $name, 'arguments' => $args]
-    ], $token);
-    $result = json_decode($raw, true)['result'] ?? [];
-    $data = json_decode($result['content'][0]['text'] ?? '', true);
-    if ($status !== 200 || !empty($result['isError']) || empty($data['contact'])) finish(502, ['error' => 'Could not verify the CRM contact.']);
+    $data = crmTool($name, $args, $token);
+    if (empty($data['contact'])) finish(502, ['error' => 'Could not verify the CRM contact.']);
     finish(200, $data);
 }
 if ($action === 'lusha-provider') {

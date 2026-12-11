@@ -7,12 +7,12 @@ import { readFile } from "node:fs/promises";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { pool, required, owner, locked, rows, one } from "./db.js";
 import { profileBridge } from "./profile-refresh.js";
-import { claim, finish, inbound, exclude, shortlists, sendingPolicy, belowAttemptLimitSQL, readPreviewInputs, previewFromInputs } from "./journey.js";
+import { claim, finish, inbound, exclude, shortlists, sendingPolicy, belowAttemptLimitSQL, readPreviewInputs, previewChannelReview, previewFromInputs } from "./journey.js";
 import { rebuildQueue } from "./slots.js";
 import { phone, limits, liveDeliveryEnabled } from "./policy.js";
 import { manualRequest, claimManual, manualBridge } from "./manual-whatsapp.js";
 import { AttributionError, attributionPath, authorizeResolver, manageAttribution, resolveAttribution, resolvePath } from "./attribution.js";
-import { approveLinkedinDm, linkedinApproved, linkedinDm } from "./linkedin-dm.js";
+import { linkedinDm } from "./linkedin-dm.js";
 
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -90,7 +90,6 @@ async function dashboard(db) {
     opt.unsubscribed as whatsapp_opt_out,
     (not lef_journey.email_available(j.id,p.id,p.email) and (opt.unsubscribed or coalesce(not x.crm_pause,false))) as outreach_locked,t.id as touch_id,t.channel,t.subject,t.body,t.state as delivery,t.due as scheduled,t.reason as decision,
     case when t.channel='linkedin_dm' then t.destination end as linkedin_recipient,
-    case when t.channel='linkedin_dm' then ${linkedinApproved} else false end as linkedin_approved,
     case when m.planner_decision->>'revision'=j.planner_revision::text and m.planner_decision->>'reason'=m.reason then m.planner_decision end as planner_decision
     from lef_journey.member m join lef_journey.campaign j on j.id=m.journey join public.linkedin_invitations p on p.id=m.person and p.uuid=j.owner_id
     left join lef_journey.exclusion x on x.owner_id=j.owner_id and x.person=p.id
@@ -112,7 +111,7 @@ async function dashboard(db) {
 }
 async function operator(path, b, userId) {
   return locked(async (db) => {
-    if (path === "/api/linkedin-dm/approve") return approveLinkedinDm(db,b);
+
     if (path === "/api/manual-whatsapp") {
       if (["senders","pair"].includes(b.action)) return senderSettings(db,userId,b);
       return manualRequest(db,b,userId);
@@ -453,32 +452,55 @@ export const server = http.createServer(async (req, res) => {
       return json(200, await bridge(path, b));
     }
     const login = path === "/api/login";
-    if (!login && !token) return json(401, { error: "Sign in required" });
+    const renew = path === "/api/session";
+    const logout = path === "/api/session/logout";
+    const sessionCookie = "__Secure-lef_campaign_session";
+    const setSession = value => res.setHeader("Set-Cookie",
+      sessionCookie + "=" + encodeURIComponent(value) + "; HttpOnly; Secure; SameSite=Strict; Path=/api/session" +
+      (value ? "" : "; Max-Age=0"));
+    if ((login || renew || logout) && req.headers["content-type"]?.split(";")[0] !== "application/json")
+      return json(415,{error:"JSON required"});
+    if (logout) {
+      setSession("");
+      return json(200,{signedOut:true});
+    }
+    const sessionGrant = login || renew;
+    const refreshCookie = renew && (req.headers.cookie || "").split(/;\s*/).find(part => part.startsWith(sessionCookie+"="));
+    if (renew && !refreshCookie) return json(401,{error:"Sign in required"});
+    if (!sessionGrant && !token) return json(401, { error: "Sign in required" });
     const auth = await fetch(
       required("SUPABASE_URL") +
         "/auth/v1/" +
-        (login ? "token?grant_type=password" : "user"),
+        (login ? "token?grant_type=password" : renew ? "token?grant_type=refresh_token" : "user"),
       {
-        method: login ? "POST" : "GET",
+        method: sessionGrant ? "POST" : "GET",
         headers: {
           apikey: required("SUPABASE_PUBLISHABLE_KEY"),
           "Content-Type": "application/json",
-          ...(login ? {} : { Authorization: "Bearer " + token }),
+          ...(sessionGrant ? {} : { Authorization: "Bearer " + token }),
         },
         body: login
           ? JSON.stringify({ email: b.email, password: b.password })
-          : undefined,
+          : renew ? JSON.stringify({refresh_token:decodeURIComponent(refreshCookie.slice(sessionCookie.length+1))}) : undefined,
         signal: AbortSignal.timeout(10000),
       },
     );
-    if (!auth.ok) return json(401, { error: "Sign in required" });
+    if (!auth.ok) {
+      if (auth.status >= 500 || auth.status === 429) return json(503,{error:"Sign-in service temporarily unavailable"});
+      if (renew) setSession("");
+      return json(401, { error: "Sign in required" });
+    }
     const info = await auth.json(),
-      user = login ? info.user : info;
+      user = sessionGrant ? info.user : info;
     if (user?.id !== owner() || !user.email_confirmed_at)
       return json(403, { error: "CRM owner access required" });
+    if (sessionGrant) {
+      setSession(info.refresh_token);
+      return json(200,{token:info.access_token});
+    }
     if (path === "/api/preview") {
       const item = await locked(db => readPreviewInputs(db,b.journey,b.person));
-      const result = await previewFromInputs(item);
+      const result = b.mode === "channels" ? await previewChannelReview(item) : await previewFromInputs(item);
       const current = await locked(db => one(db,`select 1 from lef_journey.campaign j
         join lef_journey.member m on m.journey=j.id
         where j.owner_id=$1 and j.id=$2 and m.person=$3 and m.withdrawn_at is null
@@ -502,7 +524,7 @@ export const server = http.createServer(async (req, res) => {
       check(result.ok, "Unable to change automatic outreach");
       return json(200, await result.json());
     }
-    json(200, login ? { token: info.access_token } : await operator(path, b, user.id));
+    json(200, await operator(path, b, user.id));
   } catch (error) {
     if (error instanceof AttributionError) return json(error.status, { error: error.message });
     console.error("Campaign request failed", path.split("/")[1], error.code || error.name);

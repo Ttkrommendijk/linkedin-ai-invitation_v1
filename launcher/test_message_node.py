@@ -94,7 +94,28 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(self.page.evaluate('window.clicked'))
         self.assertFalse(self.chat.confirmed(URL,TEXT))
         self.echo();self.assertTrue(self.chat.confirmed(URL,TEXT))
+        self.assertEqual(self.chat.confirmation_details['message_id'],'urn:li:msg_message:123')
         self.assertFalse(self.chat.confirmed(URL,'different text'))
+
+    def test_reply_monitor_requires_anchor_and_exact_sender(self):
+        def incoming(urn, sender, body):
+            self.page.evaluate('''({urn,sender,body})=>{
+              const group=document.createElement('div');group.className='msg-s-message-group';
+              const profile=document.createElement('a');profile.className='msg-s-message-group__profile-link';profile.href=sender;
+              const event=document.createElement('div');event.className='msg-s-event-listitem';event.dataset.eventUrn=urn;
+              const text=document.createElement('p');text.className='msg-s-event-listitem__body';text.textContent=body;
+              group.append(profile,event);event.append(text);document.querySelector('.msg-s-message-list').append(group);
+            }''',{'urn':urn,'sender':sender,'body':body})
+        incoming('urn:li:msg_message:101',URL,'Before the campaign message')
+        self.echo()
+        incoming('urn:li:msg_message:102','https://www.linkedin.com/in/different-person/','Wrong sender')
+        incoming('urn:li:msg_message:103',URL,'Thanks, let us talk.')
+        self.echo('urn:li:msg_message:104')
+        self.assertEqual(self.chat.replies_after(URL,'urn:li:msg_message:123'),
+                         [{'id':'urn:li:msg_message:103','body':'Thanks, let us talk.'}])
+        self.assertFalse(self.page.evaluate('Boolean(window.clicked)'))
+        with self.assertRaisesRegex(RuntimeError,'confirmed campaign message'):
+            self.chat.replies_after(URL,'urn:li:msg_message:101')
     def test_echo_without_server_identity_is_not_confirmation(self):
         self.echo('local-echo');self.assertFalse(self.chat.confirmed(URL,TEXT))
     def test_pending_message_is_not_confirmation(self):

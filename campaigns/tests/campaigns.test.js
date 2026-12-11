@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { pool, locked, one } from "../db.js";
 import { decision, workTime, limits, schedule } from "../policy.js";
-import { plan, claim, exclude, inbound, finish, syncAudience, shortlists } from "../journey.js";
+import { planChannelQueue, plan, claim, exclude, inbound, finish, syncAudience, shortlists } from "../journey.js";
 import { seal } from "../mail-auth.js";
 import { manualRequest, claimManual, manualBridge } from "../manual-whatsapp.js";
 import {personalBridge,senderSettings} from "../personal-whatsapp.js";
@@ -179,7 +179,9 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
     "20261209133557_campaign_planner_prompts.sql",
     "20261209142253_campaign_linkedin_dm_replies.sql",
     "20261209144755_campaign_pending_touch_per_channel.sql",
+    "20261210182549_campaign_channel_review_queue.sql",
     "20261209150152_campaign_dashboard_linkedin_approval.sql",
+    "20261211020416_linkedin_delivery_identity.sql",
   ])
     await db.exec(
       await readFile(
@@ -258,11 +260,15 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   const profileJob = await profileBridge(db,"claim",{});
   assert.equal(profileJob.url,"https://www.linkedin.com/in/fixture/");
   assert.deepEqual(await profileBridge(db,"claim",{}),{});
-  await profileBridge(db,"result",{id:profileJob.id,profile:{url:profileJob.url,name:"Fixture",headline:"Engineer"}});
+  await profileBridge(db,"result",{id:profileJob.id,profile:{url:profileJob.url,name:"Fixture",headline:"Engineer",
+    linkedin_recipient_urn:"urn:li:fsd_profile:recipient_fixture"}});
   const refreshed = (await db.query("select profile,latest_extract from linkedin_profile_snapshots where profile_key='fixture'")).rows[0];
   assert.equal(refreshed.latest_extract.headline,"Engineer");
   assert.equal(refreshed.latest_extract.about,undefined);
   assert.equal(refreshed.profile.about,"Saved fixture biography");
+  assert.equal(refreshed.latest_extract.linkedin_recipient_urn,undefined);
+  assert.equal((await db.query("select recipient_urn from lef_journey.linkedin_delivery_identity where profile_key='fixture'")).rows[0].recipient_urn,
+    "urn:li:fsd_profile:recipient_fixture");
   await db.exec("rollback; begin");
   const manual = {id:crypto.randomUUID(),person:pid,phone:"+5511999999999",body:"Manual fixture",confirmed:true};
   assert.equal((await manualRequest(db,manual)).state,"offline");
@@ -375,6 +381,10 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   let reply = false, modelAction = "email",
     sends = 0;
   t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.includes("/auth/v1/token?grant_type=")) {
+      if (url.includes("refresh_token")) assert.equal(JSON.parse(opts.body).refresh_token,"fixture-refresh");
+      return Response.json({access_token:"fixture-access",refresh_token:"fixture-refresh",user:{id:oid,email_confirmed_at:"confirmed"}});
+    }
     if (url.includes("/auth/v1/user"))
       return Response.json({
         id: oid,
@@ -399,6 +409,22 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
     if (url.includes("openai.com")) {
       const messages = JSON.parse(opts.body).messages;
       const input = JSON.parse(messages.find(m => m.role === "user").content);
+      if (input.context?.brief === "Multi-channel integration") {
+        const schedule = (after,minutes) => ({action:"schedule",reason:"Due",timing:{after,minutes}});
+        const result = {status:"active",reason:"Follow up",channels:{whatsapp:schedule("now",0),
+          email:schedule("whatsapp",120),linkedin_dm:schedule("now",1440)},nextReview:{after:"email",minutes:4320}};
+        return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
+      }
+      if (input.plannedAction) return Response.json({choices:[{message:{content:JSON.stringify({subject:"Follow-up",body:"New message"})}}]});
+      if (input.available && input.booked) {
+        assert.ok(input.available.includes("email"));
+        assert.deepEqual(input.booked,[]);
+        const skip = {action:"skip",reason:"Unavailable",timing:null};
+        const result = {status:"active",reason:"Sequence due",channels:{
+          email:{action:"schedule",reason:"First send",timing:{after:"now",minutes:0}},
+          whatsapp:skip,linkedin_dm:skip},nextReview:{after:"email",minutes:4320}};
+        return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
+      }
       if (input.candidates) {
         const candidate = input.candidates.find(c => c.channels.includes(modelAction)) ?? input.candidates[0];
         return Response.json({choices:[{message:{content:JSON.stringify({person:candidate.person})}}]});
@@ -559,6 +585,18 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
     assert.equal(response.status,200,action);
     return response.json();
   };
+  await t.test("owner session restores after reload and clears on sign-out", async () => {
+    const signed = await api("/api/login",{email:"fixture@example.org",password:"fixture"},"");
+    const cookie = signed.headers.get("set-cookie");
+    assert.match(cookie,/HttpOnly; Secure; SameSite=Strict; Path=\/api\/session/);
+    assert.deepEqual(await signed.json(),{token:"fixture-access"});
+    assert.equal((await api("/api/session",{},"")).status,401);
+    const headers = {"Content-Type":"application/json",Cookie:cookie.split(";")[0]};
+    const restored = await httpFetch(origin+"/api/session",{method:"POST",headers,body:"{}"});
+    assert.deepEqual(await restored.json(),{token:"fixture-access"});
+    const ended = await httpFetch(origin+"/api/session/logout",{method:"POST",headers,body:"{}"});
+    assert.match(ended.headers.get("set-cookie"),/Max-Age=0/);
+  });
   const dashboardPage = await httpFetch(origin+"/atribuicao");
   assert.equal(dashboardPage.status,200);
   assert.match(await dashboardPage.text(),/id="attribution-nav"[\s\S]*id="configuration-tab"/);
@@ -588,6 +626,9 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   const previewDraft = await rpcApi("preview",{journey:independent.id,person:pid});
   assert.equal(previewDraft.action,"email");
   assert.equal(previewDraft.body,"Hello");
+  const channelPlan = await rpcApi("preview",{journey:independent.id,person:pid,mode:"channels"});
+  assert.equal(channelPlan.channels.email.action,"schedule");
+  assert.deepEqual(channelPlan.nextReview,{after:"email",minutes:4320});
   assert.ok(Number.isFinite(Date.parse(previewDraft.earliest)));
   assert.equal((await q(`select count(*)::int as n from lef_journey.touch where journey='${independent.id}'`)).n,0);
   assert.equal((await api("/api/active",{journey:independent.id,active:true,revision:0})).status,400);
@@ -953,7 +994,7 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   await db.query("insert into lef_journey.member(journey,person) values($1,$2),($1,$3)",[dmCampaign.id,emailPerson,whatsappPerson]);
   await db.exec("set role lef_campaign_runtime");
   await assert.rejects(db.query(`insert into lef_journey.touch(journey,person,channel,destination,subject,body,reason,due)
-    values($1,$2,'email','candidate@example.org','Test','Test','Test',now())`,[dmCampaign.id,dmPerson]),/touch_open_person/);
+    values($1,$2,'email','candidate@example.org','Test','Test','Test',now())`,[dmCampaign.id,dmPerson]),/Contact already has an open action/);
   await rpcApi("pacing",{...pacing,LINKEDIN_DM_DAILY_LIMIT:1,WHATSAPP_LIMIT:8,SEND_DAYS:["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]});
   modelAction = "email";
   await plan();
@@ -977,13 +1018,22 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   await db.query("update lef_journey.touch set due=now() where id=$1",[dmTouch.id]);
   assert.equal((await api("/bridge/linkedin-dm/queue",{},"operator")).status,401);
   assert.equal((await api("/api/linkedin-dm/claim",dmRequest)).status,400);
-  assert.deepEqual(await linkedinBridge("queue"),[]);
-  assert.deepEqual(await linkedinBridge("claim",dmRequest),{claimed:false});
-  assert.equal((await api("/api/linkedin-dm/approve",{...dmRequest,body:"changed"})).status,400);
-  assert.deepEqual(await rpcApi("linkedin-dm/approve",dmRequest),{approved:true});
-  assert.equal((await rpcApi("status",{})).members.find(m => m.touch_id===dmTouch.id).linkedin_approved,true);
   assert.equal((await linkedinBridge("queue"))[0]?.id,dmTouch.id);
   assert.deepEqual(await linkedinBridge("claim",{...dmRequest,body:"changed"}),{claimed:false});
+  await db.exec("reset role");
+  const dmKey = new URL(dmUrl).pathname.split("/")[2].toLowerCase();
+  const dmRecipient = "urn:li:fsd_profile:dm_recipient_fixture";
+  await db.query(`insert into linkedin_profile_snapshots(owner_id,profile_key,profile)
+    values($1,$2,$3) on conflict (owner_id,profile_key) do update set profile=excluded.profile`,
+    [oid,dmKey,JSON.stringify({name:"DM candidate",headline:"Fixture profile"})]);
+  await db.exec("set role lef_campaign_runtime");
+  assert.equal((await linkedinBridge("queue"))[0]?.recipient_urn,null);
+  await assert.deepEqual(await linkedinBridge("recipient",{...dmRequest,recipient_urn:dmRecipient}),{saved:true});
+  assert.equal((await linkedinBridge("queue"))[0]?.recipient_urn,dmRecipient);
+  await db.query("update lef_journey.linkedin_delivery_identity set verified_at=now()-interval '2 months 1 day' where profile_key=$1",[dmKey]);
+  assert.equal((await linkedinBridge("queue"))[0]?.recipient_urn,null,"a fresh profile cannot make an older recipient identity reusable");
+  assert.deepEqual(await linkedinBridge("recipient",{...dmRequest,recipient_urn:dmRecipient}),{saved:true});
+  assert.deepEqual(await linkedinBridge("claim",{...dmRequest,recipient_urn:"urn:li:fsd_profile:other_fixture"}),{claimed:false});
   await db.exec("reset role");
   await db.query("update linkedin_invitations set accepted=false where id=$1",[dmPerson]);
   await db.exec("set role lef_campaign_runtime");
@@ -991,9 +1041,9 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   await db.exec("reset role");
   await db.query("update linkedin_invitations set accepted=true where id=$1",[dmPerson]);
   await db.exec("set role lef_campaign_runtime");
-  assert.deepEqual(await linkedinBridge("claim",dmRequest),{claimed:true});
+  assert.deepEqual(await linkedinBridge("claim",{...dmRequest,recipient_urn:dmRecipient}),{claimed:true});
   assert.deepEqual(await linkedinBridge("claim",dmRequest),{claimed:false});
-  assert.deepEqual(await linkedinBridge("verify",dmRequest),{verified:true});
+  assert.deepEqual(await linkedinBridge("verify",{...dmRequest,recipient_urn:dmRecipient}),{verified:true});
   await db.query("update lef_journey.campaign set active=false where id=$1",[dmCampaign.id]);
   assert.deepEqual(await linkedinBridge("verify",dmRequest),{verified:false});
   await db.query("update lef_journey.campaign set active=true where id=$1",[dmCampaign.id]);
@@ -1015,4 +1065,50 @@ test("campaign life cycle with isolated Postgres and simulated providers", async
   assert.equal((await one(db,"select state from lef_journey.touch where journey=$1 and person=$2 and channel='whatsapp'",[dmCampaign.id,whatsappPerson])).state,"queued");
   await db.exec("reset role");
   assert.equal((await one(db,"select count(*)::int n from crm_reminders where contact_id=$1",[dmPerson])).n,1);
+
+  await t.test('multi-channel queue resolves timing on confirmation and holds on reply', async () => {
+    // Exercise the live worker entry point with simulated delivery and an isolated owner.
+    const multi = crypto.randomUUID();
+    await db.query(`insert into linkedin_invitations(id,uuid,full_name,email,phone,linkedin_url,accepted)
+      values($1,$2,'Multi fixture','multi@example.org','+5511999988888','https://www.linkedin.com/in/multi-fixture/',true)`,[multi,oid]);
+    await db.query("update lef_journey.campaign set channel_reviews=true,brief='Multi-channel integration',email_max=3 where id=$1",[dmCampaign.id]);
+    await db.query("update lef_journey.member set due=now()+interval '30 days' where journey=$1",[dmCampaign.id]);
+    await db.query("insert into lef_journey.member(journey,person) values($1,$2)",[dmCampaign.id,multi]);
+    await db.query(`insert into linkedin_profile_snapshots(owner_id,profile_key,profile)
+      values($1,'multi-fixture','{"name":"Multi fixture","headline":"Recent profile without recipient identity"}')`,[oid]);
+    await db.query(`insert into lef_journey.touch(journey,person,channel,destination,subject,body,reason,due,sent,state)
+      values($1,$2,'email','multi@example.org','Intro','Intro','Intro',now(),now()-interval '3 days','sent')`,[dmCampaign.id,multi]);
+    await db.exec("set role lef_campaign_runtime");
+    await rpcApi("pacing",{...pacing,LINKEDIN_DM_DAILY_LIMIT:5,EMAIL_LIMIT:10,WHATSAPP_LIMIT:10});
+    await planChannelQueue();
+    assert.equal((await one(db,"select count(*)::int n from lef_journey.touch where person=$1 and state='queued'",[multi])).n,0);
+    const refresh = await profileBridge(db,"claim",{});
+    assert.equal(refresh.url,"https://www.linkedin.com/in/multi-fixture/");
+    await profileBridge(db,"result",{id:refresh.id,profile:{url:refresh.url,name:"Multi fixture",headline:"Verified profile",
+      linkedin_recipient_urn:"urn:li:fsd_profile:multi_fixture"}});
+    await planChannelQueue();
+    const booked = (await db.query("select * from lef_journey.touch where person=$1 and state='queued'",[multi])).rows;
+    assert.equal(booked.length,3);
+    const wa = booked.find(t => t.channel==="whatsapp"), email = booked.find(t => t.channel==="email");
+    assert.equal(email.after_touch,wa.id);
+    const membership = () => one(db,"select * from lef_journey.member where person=$1",[multi]);
+    assert.equal((await membership()).review_after,email.id);
+    await db.query("update lef_journey.touch set due=now()-interval '1 hour' where id=$1",[email.id]);
+    assert.equal(await claim("email"),null,"an overdue estimate cannot release an unconfirmed dependency");
+    await db.query("update lef_journey.touch set state='uncertain',claimed=now() where id=$1",[wa.id]);
+    assert.equal(await claim("email"),null,"an uncertain parent keeps its dependent on hold");
+    await locked(db => finish(db,wa.id,"confirmed-wa","whatsapp"));
+    const released = await one(db,"select * from lef_journey.touch where id=$1",[email.id]);
+    const confirmed = await one(db,"select sent from lef_journey.touch where id=$1",[wa.id]);
+    assert.equal(released.after_touch,null);
+    assert.equal(+released.earliest_send-+confirmed.sent,120*60000);
+    assert.ok(+released.due>=+released.earliest_send);
+    await db.query("update lef_journey.touch set state='dispatching',claimed=now() where id=$1",[email.id]);
+    await locked(db => finish(db,email.id,"confirmed-mail","email"));
+    const sentEmail = await one(db,"select sent from lef_journey.touch where id=$1",[email.id]);
+    assert.equal(+(await membership()).due-+sentEmail.sent,3*86400000);
+    await locked(db => inbound(db,"email","multi-reply","multi@example.org","Thanks",new Date()));
+    assert.equal((await membership()).state,"review");
+    assert.equal((await one(db,"select state from lef_journey.touch where person=$1 and channel='linkedin_dm'",[multi])).state,"cancelled");
+  });
 });

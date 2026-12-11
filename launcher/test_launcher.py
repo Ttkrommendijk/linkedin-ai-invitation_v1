@@ -688,7 +688,7 @@ class BrowserTests(unittest.TestCase):
         page = self.load_ui('HDI EXPERIENCE 26')
         self.runner.load(URL)
         query = self.ledger.meta('query')
-        self.assertEqual(query['filters'], {'campaign':'HDI EXPERIENCE 26', 'archived':'', 'status':'registered', 'accepted':'false'})
+        self.assertEqual(query['filters'], {'campaign':'HDI EXPERIENCE 26', 'noCampaign':False, 'archived':'', 'status':'registered', 'accepted':'false', 'company_city':''})
         self.assertEqual(query['search'], 'Test')
         self.assertEqual(query['sortDir'], 'desc')
         self.assertEqual(page.frames[1].locator('#overviewArchivedFilter').input_value(), '')

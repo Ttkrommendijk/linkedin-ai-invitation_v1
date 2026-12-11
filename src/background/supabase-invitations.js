@@ -60,7 +60,12 @@
         const value = typeof scrape[field] === "string" && scrape[field].trim();
         if (value) profile[field] = value.slice(0, field === "about" ? 4000 : 1200);
       }
-      if (!profile.name || !(profile.headline || profile.about || profile.recent_experience || profile.excerpt_fallback)) return null;
+      if (Object.hasOwn(scrape, "linkedin_recipient_urn")) {
+        profile.linkedin_recipient_urn = /^urn:li:fsd_profile:[A-Za-z0-9_-]{8,120}$/.test(scrape.linkedin_recipient_urn || "")
+          ? scrape.linkedin_recipient_urn : null;
+      }
+      if (!profile.name || !(profile.headline || profile.about || profile.recent_experience || profile.excerpt_fallback ||
+        profile.linkedin_recipient_urn)) return null;
     }
     const {supabaseUrl,supabaseAnonKey,accessToken,userId} = await getSupabaseRequestContext();
     const query = scrape ? "on_conflict=owner_id,profile_key" :

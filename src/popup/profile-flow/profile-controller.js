@@ -178,7 +178,7 @@
       try {
         await chrome.scripting.executeScript({
           target: { tabId: activeTab.id },
-          files: ["src/content/content.js"],
+          files: ["src/content/linkedin-recipient.js", "src/content/content.js"],
         });
       } catch (bootstrapError) {
         lastErrorMessage =
