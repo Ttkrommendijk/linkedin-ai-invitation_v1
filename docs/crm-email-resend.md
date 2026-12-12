@@ -59,8 +59,41 @@ do not work around them by creating another key and resending blindly.
 Resend acceptance records one CRM note atomically with the provider ID. Delivery
 events are linked to that ID and deduplicated by their signed event IDs. Out-of-order
 events cannot turn a bounce into delivery: timestamps remain separate evidence.
-Unsubscribe links show confirmation on GET and suppress on POST, supporting
-one-click unsubscribe headers without allowing link scanners' GETs to unsubscribe.
+Unsubscribe links show confirmation on GET and suppress on POST. Link scanners'
+GET requests leave subscription state intact.
+
+## Branded unsubscribe rollout
+
+Publish `public/unsubscribe.php` and its `.htaccess` rule from the LEF website
+checkout that includes the live `/go/` rule. The route forwards the recipient
+token and request method to the existing CRM handler and serves the confirmation
+as HTML. It uses the public unsubscribe endpoint without any service credential.
+
+Verify `https://lef.tec.br/unsubscribe` returns 400 without a token. A GET with a
+valid token must show the confirmation form. A standard one-click POST must
+record a single opt-out and return without a redirect. Then deploy the CRM
+email events function, CRM MCP and the configured campaign sender. After this release,
+older browser links forward to the branded page and older one-click POSTs still
+reach the CRM handler directly. Keep the branded route available while links
+issued with it are in circulation, including during sender rollback.
+
+The Resend webhook URL below continues to receive signed `email.clicked` events.
+Campaign Results counts these clicks by destination and displays confirmed
+unsubscribe events in its Descadastros metric. The confirmation route records
+only confirmed opt-outs. Check the delivered message headers and click callback
+using an authorized test recipient after rollout.
+
+On 2026-12-12 the branded route went live on Hostinger. CRM email events v7,
+CRM MCP v23 and Campaign Mail v6 were deployed and read back. The hosted Campaign
+app and its scheduled jobs use Campaign Mail in Supabase. The direct Resend
+sender for independently configured installations also uses the updated renderer
+in source.
+
+An isolated production fixture confirmed the hosted form, the legacy browser
+redirect and successful POSTs to both URLs. Repeated POSTs recorded one
+suppression and one opt-out. Replaying a signed click callback recorded one click
+with the destination query removed. The fixture was cleaned up. No email was
+sent during release verification.
 
 ## Finish setup
 

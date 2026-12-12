@@ -22,8 +22,12 @@ function text(value, max, field) {
 const enc = encodeURIComponent;
 const escapeHtml = value => value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-export function renderEmail(row, publicUrl) {
-  const unsubscribe = `${publicUrl}/unsubscribe?token=${row.unsubscribe_token}`;
+export function unsubscribeUrl(token) {
+  return `https://lef.tec.br/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+
+export function renderEmail(row) {
+  const unsubscribe = unsubscribeUrl(row.unsubscribe_token);
   const footer = row.is_test ? '' : `\n\nPara não receber mais emails da LEF: ${unsubscribe}`;
   const parts = row.message_key?.startsWith('journey/') ? row.body_text.split(/\*\*([^*\r\n]+)\*\*/g) : [row.body_text];
   const campaign = row.message_key?.startsWith('journey/');
@@ -50,7 +54,7 @@ export function renderEmail(row, publicUrl) {
 
 export function createEmailService({ db, env, fetcher = fetch, now = () => new Date() }) {
   const apiKey = async () => env('RESEND_API_KEY') || await db('rpc/crm_resend_api_key', { method:'POST', body:'{}' });
-  const publicUrl = `${env('SUPABASE_URL')}/functions/v1/lef-crm-email-events`;
+  const webhookUrl = `${env('SUPABASE_URL')}/functions/v1/lef-crm-email-events`;
   async function settings(userId) {
     const rows = await db(`crm_email_settings?owner_user_id=eq.${validId(userId)}&select=*`);
     if (!rows[0]) throw Error('Email is not configured for this CRM owner');
@@ -75,7 +79,7 @@ export function createEmailService({ db, env, fetcher = fetch, now = () => new D
     return (await db(`crm_email_suppressions?owner_user_id=eq.${validId(userId)}&email=eq.${enc(email)}&select=reason`))[0];
   }
   function preview(row) {
-    const payload = renderEmail(row, publicUrl);
+    const payload = renderEmail(row);
     const { unsubscribe_token, ...safe } = row;
     return { ...safe, body_as_sent: payload.text, html_as_sent: payload.html, requires_send_confirmation: row.state === 'draft' };
   }
@@ -124,7 +128,7 @@ export function createEmailService({ db, env, fetcher = fetch, now = () => new D
     if (!claimed.length) return preview(await ownMessage(row.id,userId));
     let response;
     try {
-      response = await fetcher('https://api.resend.com/emails', { method:'POST', headers:{ authorization:`Bearer ${key}`, 'content-type':'application/json', 'Idempotency-Key':`crm-email/${row.id}` }, body:JSON.stringify(renderEmail(row,publicUrl)), signal:AbortSignal.timeout(15000) });
+      response = await fetcher('https://api.resend.com/emails', { method:'POST', headers:{ authorization:`Bearer ${key}`, 'content-type':'application/json', 'Idempotency-Key':`crm-email/${row.id}` }, body:JSON.stringify(renderEmail(row)), signal:AbortSignal.timeout(15000) });
     } catch {
       await patch({state:'uncertain',last_error:'Provider response unavailable; investigate before any further send'},'&state=eq.sending');
       return preview(await ownMessage(row.id,userId));
@@ -147,7 +151,7 @@ export function createEmailService({ db, env, fetcher = fetch, now = () => new D
   async function call(name,args,userId) {
     if (name === 'get_crm_email_status') {
       const c = await settings(userId);
-      return { provider:'resend',enabled:c.enabled,api_key_configured:!!await apiKey(),from:c.from_address,reply_to:c.reply_to,test_address:c.test_address,webhook_configured:!!c.webhook_secret,webhook_url:publicUrl,customer_send_requires_confirmation:true };
+      return { provider:'resend',enabled:c.enabled,api_key_configured:!!await apiKey(),from:c.from_address,reply_to:c.reply_to,test_address:c.test_address,webhook_configured:!!c.webhook_secret,webhook_url:webhookUrl,customer_send_requires_confirmation:true };
     }
     if (name === 'prepare_crm_email') return prepare(args,userId);
     if (name === 'send_crm_email') return send(args,userId);

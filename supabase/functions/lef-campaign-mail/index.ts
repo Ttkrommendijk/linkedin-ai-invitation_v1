@@ -1,4 +1,4 @@
-import { accessToken, ownConnection, db, PROJECT_URL } from "../lef-microsoft365-oauth/connection.ts";
+import { accessToken, ownConnection, db } from "../lef-microsoft365-oauth/connection.ts";
 import { renderEmail } from "../lef-crm-mcp/email.mjs";
 
 Deno.serve(async (req) => {
@@ -34,7 +34,7 @@ Deno.serve(async (req) => {
     if (job.operation !== "send" || !key || !job.message) return new Response(null,{status:409});
     const r = await fetch("https://api.resend.com/emails",{method:"POST",
       headers:{Authorization:"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":"crm-email/"+job.message.id},
-      body:JSON.stringify(renderEmail(job.message,PROJECT_URL+"/functions/v1/lef-crm-email-events")),signal:AbortSignal.timeout(15000)});
+      body:JSON.stringify(renderEmail(job.message)),signal:AbortSignal.timeout(15000)});
     if (!r.ok) return Response.json({error:"CRM email provider rejected submission"}, {status:502});
     return Response.json({id:(await r.json()).id});
   } catch {

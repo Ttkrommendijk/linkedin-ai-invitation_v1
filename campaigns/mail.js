@@ -1,4 +1,4 @@
-import { required, owner, locked, one } from "./db.js";
+import { owner, locked, one } from "./db.js";
 import { campaignMail } from "./mail-service.js";
 import { accessToken } from "./mail-auth.js";
 import { inbound, finish, claim, belowAttemptLimitSQL } from "./journey.js";
@@ -90,8 +90,7 @@ export async function syncInbox() {
   }
 }
 export async function sendEmail() {
-  const key = process.env.RESEND_API_KEY,
-    publicUrl = required("SUPABASE_URL") + "/functions/v1/lef-crm-email-events";
+  const key = process.env.RESEND_API_KEY;
   const touch = await claim("email");
   if (!touch) return;
   const message = await locked(async (db) => {
@@ -133,7 +132,7 @@ export async function sendEmail() {
         "Content-Type": "application/json",
         "Idempotency-Key": "crm-email/" + message.id,
       },
-      body: JSON.stringify(renderEmail(message, publicUrl)),
+      body: JSON.stringify(renderEmail(message)),
       signal: AbortSignal.timeout(15000),
     }) : await campaignMail("send", message.id);
     if (r.ok) provider = (await r.json()).id;

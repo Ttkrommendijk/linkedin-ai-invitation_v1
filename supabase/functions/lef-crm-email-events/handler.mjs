@@ -1,4 +1,4 @@
-import { validId } from '../lef-crm-mcp/email.mjs';
+import { unsubscribeUrl, validId } from '../lef-crm-mcp/email.mjs';
 
 // Standard Webhooks/Svix HMAC over the original request bytes; no JSON reserialization.
 export async function verifySignature(raw, headers, secret, now = Date.now()) {
@@ -32,7 +32,12 @@ export function createEventHandler({db, now=()=>Date.now()}) {
         try { token=validId(url.searchParams.get('token')); } catch { return json({error:'invalid_link'},400); }
         const rows = await db(`crm_email_messages?unsubscribe_token=eq.${token}&is_test=eq.false&select=id,owner_user_id,recipient`);
         if (!rows[0]) return json({error:'invalid_link'},404);
-        if (req.method === 'GET') return page('<h1>Contato automático da LEF</h1><p>Confirme para parar de receber mensagens automáticas por e-mail e WhatsApp.</p><form method="post"><button type="submit">Cancelar inscrição</button></form>');
+        if (req.method === 'GET') {
+          if (req.headers.get('x-lef-unsubscribe-page') !== '1') {
+            return new Response(null, {status:302, headers:{location:unsubscribeUrl(token),'cache-control':'no-store','referrer-policy':'no-referrer'}});
+          }
+          return page('<h1>Contato automático da LEF</h1><p>Confirme para parar de receber mensagens automáticas por e-mail e WhatsApp.</p><form method="post"><button type="submit">Cancelar inscrição</button></form>');
+        }
         await suppress(rows[0],'unsubscribe');
         await db('crm_email_events?on_conflict=event_id',{method:'POST',headers:{prefer:'resolution=ignore-duplicates'},body:JSON.stringify({event_id:'unsubscribe/'+rows[0].id,message_id:rows[0].id,event_type:'email.unsubscribed',occurred_at:new Date(now()).toISOString()})});
         return page('<h1>Inscrição cancelada</h1><p>Os envios automáticos por e-mail e WhatsApp foram bloqueados.</p>');
